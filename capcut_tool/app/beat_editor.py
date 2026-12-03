@@ -19,7 +19,7 @@ from ..audio.beats import SR, BeatGrid, load_audio
 from ..formula.learn import save as save_formula
 from ..generate.compose import (
     BeatPlan, Structure, apply_density, clamp_structure, default_plan, default_structure,
-    music_grid, plan_pieces,
+    music_grid, plan_layout,
 )
 from ..generate.describe import effect_names, parse_description
 from .common import error, run_in_background
@@ -29,21 +29,26 @@ try:  # nghe thử nhạc; thiếu QtMultimedia thì vẫn dùng được bảng
 except Exception:  # pragma: no cover
     QMediaPlayer = None
 
-PART_COLORS = {
-    "đầu": QColor(70, 130, 220, 70),
-    "lặp trước chuyển cảnh": QColor(120, 160, 240, 110),
-    "bùng": QColor(240, 150, 50, 90),
-    "lặp": QColor(70, 190, 110, 70),
-    "kết": QColor(170, 100, 220, 90),
-}
+PART_STYLES = (  # (từ khóa trong tên phần, màu vùng, màu chữ)
+    ("lặp", QColor(70, 190, 110, 80), "#46be6e"),
+    ("kết", QColor(170, 100, 220, 90), "#aa64dc"),
+    ("bùng", QColor(240, 150, 50, 90), "#f09632"),
+    ("giữa", QColor(90, 160, 200, 70), "#5aa0c8"),
+    ("", QColor(70, 130, 220, 70), "#4682dc"),
+)
+
+
+def part_style(part: str) -> tuple[QColor, str]:
+    return next((c, t) for key, c, t in PART_STYLES if key in part)
 
 
 def summarize_structure(formula: dict, st: Structure) -> str:
     s0, end = float(formula["start_beat"]), float(formula["end_beat"])
-    return (f"Công thức: phần đầu {st.transition - s0:g} beat → chuyển cảnh ở beat "
-            f"{round(st.transition - round(s0)) + 1:g} → bùng {st.loop_start - st.transition:g} beat → "
-            f"lặp {st.loop_end - st.loop_start:g} beat → kết {end - st.loop_end:g} beat "
-            f"({formula['music']['tempo']:.0f} BPM)")
+    return (f"Công thức: ảnh 1 {st.transition - s0:g} beat (kết {st.intro_unit:g} beat) → chuyển cảnh ở beat "
+            f"{round(st.transition - round(s0)) + 1:g} → ảnh 2: bùng {st.loop_start - st.transition:g} beat, "
+            f"giữa {st.loop_end - st.loop_start:g} beat, kết {end - st.loop_end:g} beat "
+            f"({formula['music']['tempo']:.0f} BPM). Nhạc dài hơn thì lặp nhịp ngay trước phần kết; "
+            f"ảnh, lớp phủ và hiệu ứng dài được kéo dài, không nhân bản")
 
 
 class BeatView(QWidget):
@@ -101,7 +106,7 @@ class BeatView(QWidget):
         if self.grid is not None and self.pieces:
             for piece in self.pieces:
                 x1, x2 = self.x(self.beat_time(piece.out_a)), self.x(self.beat_time(piece.out_b))
-                p.fillRect(QRectF(x1, top, max(x2 - x1, 1), bottom - top), PART_COLORS.get(piece.part, QColor(90, 90, 90, 60)))
+                p.fillRect(QRectF(x1, top, max(x2 - x1, 1), bottom - top), part_style(piece.part)[0])
                 p.setPen(QPen(QColor(255, 255, 255, 50), 1, Qt.DashLine))
                 p.drawLine(QPointF(x1, top), QPointF(x1, bottom))
 
@@ -279,10 +284,10 @@ class BeatEditorDialog(QDialog):
         al = QHBoxLayout(adv_body)
         form = QFormLayout()
         form.addRow("Chuyển cảnh ở beat:", self.st_transition)
-        form.addRow("Đoạn lặp từ beat:", self.st_loop_start)
-        form.addRow("Đoạn lặp tới beat:", self.st_loop_end)
-        form.addRow("Lặp trước chuyển cảnh (beat):", self.st_unit)
-        form.addRow("Độ dài 1 vòng lặp (beat):", self.loop_period)
+        form.addRow("Hết đoạn bùng ảnh 2 ở beat:", self.st_loop_start)
+        form.addRow("Kết ảnh 2 bắt đầu ở beat:", self.st_loop_end)
+        form.addRow("Kết ảnh 1 / nhịp lặp ảnh 1 (beat):", self.st_unit)
+        form.addRow("Nhịp lặp giữa ảnh 2 (beat):", self.loop_period)
         al.addLayout(form)
         ev = QVBoxLayout()
         ev.addWidget(QLabel("Hiệu ứng giữ lại (bỏ tick để bỏ):"))
@@ -464,7 +469,8 @@ class BeatEditorDialog(QDialog):
 
     def _sync_structure(self) -> None:
         self.structure = clamp_structure(Structure(self.st_transition.value(), self.st_loop_start.value(),
-                                                   self.st_loop_end.value(), self.st_unit.value()), self.formula)
+                                                   self.st_loop_end.value(), self.st_unit.value(),
+                                                   self.structure.unit), self.formula)
         self.info.setText(summarize_structure(self.formula, self.structure))
 
     def _density_changed(self) -> None:
@@ -509,15 +515,15 @@ class BeatEditorDialog(QDialog):
         self.view.plan = self.plan
         end_beat = self.plan.end_index if self.plan.end_index is not None else g.to_beat(self.duration - self.view.offset_s)
         try:
-            pieces = plan_pieces(self.formula, self.structure, self.plan, end_beat)
+            layout = plan_layout(self.formula, self.structure, self.plan, end_beat)
+            pieces = layout.pieces
             self.view.pieces = pieces
             parts: dict[str, float] = {}
             for piece in pieces:
                 parts[piece.part] = parts.get(piece.part, 0.0) + piece.out_b - piece.out_a
             start_s = max(g.to_time(self.plan.start_index) + self.view.offset_s, 0)
-            end_s = min(g.to_time(end_beat) + self.view.offset_s, self.duration)
-            colors = {"đầu": "#4682dc", "lặp trước chuyển cảnh": "#78a0f0", "bùng": "#f09632", "lặp": "#46be6e", "kết": "#aa64dc"}
-            text = " · ".join(f"<span style='color:{colors.get(k, '#ccc')}'>■</span> {k} {v:.4g} beat" for k, v in parts.items())
+            end_s = min(g.to_time(layout.end) + self.view.offset_s, self.duration)
+            text = " · ".join(f"<span style='color:{part_style(k)[1]}'>■</span> {k} {v:.4g} beat" for k, v in parts.items())
             removed = f" · bỏ: {', '.join(self.plan.remove_effects)}" if self.plan.remove_effects else ""
             self.preview.setText(f"<b>Video {end_s - start_s:.1f}s</b> (giây {start_s:.1f} → {end_s:.1f} của nhạc): {text}{removed}")
             self.ok_btn.setEnabled(True)

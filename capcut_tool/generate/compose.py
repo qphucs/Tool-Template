@@ -1,19 +1,17 @@
 """Link động theo beat: dựng project mới từ công thức trên nhạc có độ dài bất kỳ.
 
-Công thức được chia thành các phần, tính bằng beat của nhạc gốc:
+Mỗi ảnh (đoạn ô thay) của công thức chia làm ba phần, tính bằng beat của nhạc gốc:
 
-    [đầu ........ | chuyển cảnh | bùng ...... | lặp ............ | kết]
-    start_beat    transition    loop_start    ...      loop_end   end_beat
+    ảnh 1: [giữa ............ | kết]        start_beat → transition
+    ảnh 2: [bùng | giữa ...... | kết]       transition → end_beat
+                 loop_start   loop_end
 
-Trên nhạc mới, người dùng chọn beat bắt đầu và beat chuyển cảnh (đánh số theo beat
-dò được của nhạc mới). Tool ghép lại:
-
-- Phần đầu: chuyển cảnh sớm hơn công thức thì cắt bớt đuôi phần đầu; muộn hơn thì
-  lặp lại đoạn nhịp ngay trước chuyển cảnh (``intro_unit`` beat), không lặp lại
-  hiệu ứng mở đầu.
-- Đoạn bùng sau chuyển cảnh phát một lần như công thức.
-- Đoạn lặp (``loop_start`` -> ``loop_end``) lặp vòng cho tới hết nhạc.
-- Phần kết (fade out…) đặt vào cuối nhạc.
+- ĐẦU/BÙNG và KẾT luôn giữ nguyên như công thức.
+- GIỮA phát nguyên một lần; nhạc dài hơn thì lặp lại "nhịp cuối" (đơn vị nhịp ngay
+  trước phần KẾT) cho tới khi vào KẾT. Nhạc ngắn hơn thì rút GIỮA trước, rồi tới ĐẦU.
+- Ảnh, lớp phủ chạy suốt, hiệu ứng dài: chỉ một đoạn, được giãn theo thời gian
+  (ĐẦU/KẾT giữ nguyên, GIỮA giãn hoặc co), không nhân bản lớp phủ.
+- Nhịp ngắn (nháy, rung theo beat): lặp trên cùng track trong phần GIỮA kéo dài.
 
 Mọi mốc được đổi beat -> giây theo beat thật của nhạc mới, nên hiệu ứng rơi đúng nhịp
 kể cả khi nhạc nhanh/chậm khác công thức hoặc tempo không đều.
@@ -38,20 +36,34 @@ DENSITIES = (0.5, 1.0, 2.0)  # ½: gộp đôi beat, 1: giữ nguyên, 2: chia �
 
 
 # ---------------------------------------------------------------- cấu trúc công thức
+STRUCTURE_VERSION = 2
+DEFAULT_TAIL = 8.0           # số beat KẾT của ảnh cuối giữ nguyên
+
+
 @dataclass
 class Structure:
-    """Các mốc chia phần của công thức, tính bằng beat của nhạc gốc."""
+    """Các mốc chia phần của công thức, tính bằng beat của nhạc gốc.
+
+    transition: chuyển sang ảnh 2. loop_start: hết đoạn bùng (ĐẦU ảnh 2).
+    loop_end: bắt đầu KẾT của ảnh 2. intro_unit: số beat KẾT của ảnh 1, cũng là nhịp
+    lặp khi chuyển cảnh muộn. unit: nhịp lặp trong GIỮA ảnh 2."""
     transition: float
     loop_start: float
     loop_end: float
     intro_unit: float = DEFAULT_PERIOD
+    unit: float = DEFAULT_PERIOD
 
     def to_dict(self) -> dict:
-        return {k: round(float(v), 4) for k, v in asdict(self).items()}
+        data = {k: round(float(v), 4) for k, v in asdict(self).items()}
+        data["v"] = STRUCTURE_VERSION
+        return data
 
     @classmethod
     def from_dict(cls, data: dict) -> "Structure":
-        return cls(**{k: float(data[k]) for k in ("transition", "loop_start", "loop_end", "intro_unit") if k in data})
+        if data.get("v") != STRUCTURE_VERSION:
+            raise ValueError("cấu trúc kiểu cũ")
+        return cls(**{k: float(data[k]) for k in ("transition", "loop_start", "loop_end", "intro_unit", "unit")
+                      if k in data})
 
 
 def _slot_segments(formula: dict) -> list[dict]:
@@ -61,7 +73,7 @@ def _slot_segments(formula: dict) -> list[dict]:
 
 def default_structure(formula: dict) -> Structure:
     """Đoán cấu trúc: chuyển cảnh = chỗ đổi sang ô thay thứ hai; đoạn bùng kéo tới khi các
-    hiệu ứng dài bắt đầu ngay tại chuyển cảnh kết thúc; đoạn lặp là bội số của 4 beat."""
+    hiệu ứng dài bắt đầu ngay tại chuyển cảnh kết thúc; KẾT ảnh 2 giữ 8 beat cuối."""
     start, end = float(formula["start_beat"]), float(formula["end_beat"])
     if "structure" in formula:
         try:
@@ -87,20 +99,18 @@ def default_structure(formula: dict) -> Structure:
     loop_start = transition + max(1, math.ceil((burst_end - transition - 0.25) / period)) * period
     if loop_start >= end - period:
         loop_start = transition
-    loops = max(1, math.floor((end - loop_start - 0.5) / period))
-    loop_end = min(loop_start + loops * period, end)
-    return clamp_structure(Structure(transition, loop_start, loop_end, period), formula)
+    loop_end = max(end - DEFAULT_TAIL, loop_start)
+    return clamp_structure(Structure(transition, loop_start, loop_end, period, period), formula)
 
 
 def clamp_structure(st: Structure, formula: dict) -> Structure:
     start, end = float(formula["start_beat"]), float(formula["end_beat"])
     t = min(max(st.transition, start + 0.25), end - 0.25)
     ls = min(max(st.loop_start, t), end)
-    le = min(max(st.loop_end, ls + 0.25), end)
-    if le - ls < 0.25:
-        ls, le = t, end
-    unit = min(max(st.intro_unit, 0.25), t - start)
-    return Structure(t, ls, le, unit)
+    le = min(max(st.loop_end, ls), end)
+    tail1 = min(max(st.intro_unit, 0.25), t - start)
+    unit = min(max(st.unit, 0.25), end - t)
+    return Structure(t, ls, le, tail1, unit)
 
 
 # ---------------------------------------------------------------- nhạc mới
@@ -145,7 +155,8 @@ class BeatPlan:
     end_index: float | None = None  # None: tới hết nhạc
     remove_effects: list[str] = field(default_factory=list)
     intro_unit: float | None = None  # ghi đè độ dài đoạn nhịp lặp trước chuyển cảnh
-    loop_period: float | None = None  # ghi đè độ dài đoạn lặp (beat), None = theo công thức
+    loop_period: float | None = None  # ghi đè nhịp lặp trong GIỮA ảnh 2 (beat), None = theo công thức
+    tail_beats: float | None = None   # ghi đè số beat KẾT ảnh 2 giữ nguyên
     note: str = ""
 
     def to_dict(self) -> dict:
@@ -214,7 +225,79 @@ def _cycle(out_a: float, out_b: float, src_a: float, src_b: float, part: str,
     return pieces
 
 
-def plan_pieces(formula: dict, st: Structure, plan: BeatPlan, end_beat_out: float) -> list[Piece]:
+@dataclass
+class Layout:
+    """Cách ghép: các mảnh (cho nhịp ngắn) và hàm giãn thời gian (cho đoạn liên tục)."""
+    pieces: list[Piece]
+    points: list[tuple[float, float]]   # (beat công thức, beat nhạc mới), không giảm
+    bounds: list[float]                 # ranh giới các phần, beat công thức
+    units: list[tuple[float, float, float]]  # (src_a, src_b, nhịp lặp) từng ảnh
+    end: float = 0.0                    # beat kết thúc video trên nhạc mới
+
+    def stretched(self) -> list[tuple[float, float]]:
+        """Các vùng công thức bị giãn/co (GIỮA khác độ dài gốc)."""
+        out = []
+        for (s1, o1), (s2, o2) in zip(self.points, self.points[1:]):
+            if abs((o2 - o1) - (s2 - s1)) > 0.05:
+                out.append((s1, s2))
+        return out
+
+    def unwarp(self, beat: float, side: str = "lo") -> float:
+        """beat công thức -> beat nhạc mới. Chỗ bị giãn đột ngột (GIỮA dài 0) có hai giá trị:
+        'lo' lấy sớm nhất, 'hi' lấy muộn nhất."""
+        pts = self.points
+        if beat <= pts[0][0]:
+            return pts[0][1] + (beat - pts[0][0])
+        if beat >= pts[-1][0]:
+            return pts[-1][1] + (beat - pts[-1][0])
+        hits = [o for s, o in pts if abs(s - beat) < EPS]
+        if hits:
+            return min(hits) if side == "lo" else max(hits)
+        for (s1, o1), (s2, o2) in zip(pts, pts[1:]):
+            if s1 < beat < s2:
+                return o1 + (o2 - o1) * (beat - s1) / (s2 - s1)
+        return pts[-1][1]
+
+    def unit_at(self, beat: float) -> float:
+        for a, b, u in self.units:
+            if a - EPS <= beat <= b + EPS:
+                return u
+        return DEFAULT_PERIOD
+
+
+def _section(src_a: float, src_b: float, out_a: float, out_b: float, head: float, tail: float,
+             unit: float, names: tuple[str, str, str, str]) -> tuple[list[Piece], list[tuple[float, float]]]:
+    """Một ảnh: ĐẦU giữ nguyên, GIỮA phát một lần rồi lặp nhịp cuối, KẾT giữ nguyên."""
+    n_head, n_mid, n_loop, n_tail = names
+    size = src_b - src_a
+    length = out_b - out_a
+    tail = min(max(tail, 0.0), size)
+    head = min(max(head, 0.0), size - tail)
+    mid = size - head - tail
+    if length <= tail + EPS:                                  # chỉ đủ chỗ cho cuối phần KẾT
+        return ([Piece(out_a, out_b, src_b - length, n_tail)],
+                [(src_a, out_a), (src_b - length, out_a), (src_b, out_b)])
+    tail_out = out_b - tail
+    h = min(head, tail_out - out_a)
+    pieces: list[Piece] = []
+    if h > EPS:
+        pieces.append(Piece(out_a, out_a + h, src_a, n_head))
+    room = tail_out - out_a - h
+    if room <= mid + EPS:                                     # nhạc ngắn: rút GIỮA
+        if room > EPS:
+            pieces.append(Piece(out_a + h, tail_out, src_a + head, n_mid))
+    else:                                                     # nhạc dài: lặp nhịp ngay trước KẾT
+        if mid > EPS:
+            pieces.append(Piece(out_a + h, out_a + h + mid, src_a + head, n_mid))
+        u = min(max(unit, 0.25), src_b - tail - src_a)
+        pieces += _cycle(out_a + h + mid, tail_out, src_b - tail - u, src_b - tail, n_loop, align_end=True)
+    if tail > EPS:
+        pieces.append(Piece(tail_out, out_b, src_b - tail, n_tail))
+    points = [(src_a, out_a), (src_a + h, out_a + h), (src_b - tail, tail_out), (src_b, out_b)]
+    return pieces, points
+
+
+def plan_layout(formula: dict, st: Structure, plan: BeatPlan, end_beat_out: float) -> Layout:
     s0, end = float(formula["start_beat"]), float(formula["end_beat"])
     pick = s0 - round(s0)
     m0 = plan.start_index + pick
@@ -225,40 +308,29 @@ def plan_pieces(formula: dict, st: Structure, plan: BeatPlan, end_beat_out: floa
     if me <= mt + 0.25:
         raise ValueError("Nhạc kết thúc trước hoặc ngay tại beat chuyển cảnh, hãy chọn chuyển cảnh sớm hơn")
 
-    unit = plan.intro_unit or st.intro_unit
-    unit = min(max(unit, 0.25), st.transition - s0)
-    pieces: list[Piece] = []
-    intro_src = st.transition - s0
-    intro_out = mt - m0
-    if intro_out <= intro_src + EPS:
-        pieces.append(Piece(m0, mt, s0, "đầu"))                       # chuyển sớm: cắt đuôi
-    else:
-        pieces.append(Piece(m0, m0 + intro_src, s0, "đầu"))
-        pieces += _cycle(m0 + intro_src, mt, st.transition - unit, st.transition,
-                         "lặp trước chuyển cảnh", align_end=True)     # chuyển muộn: lặp nhịp
+    tail1 = min(max(plan.intro_unit or st.intro_unit, 0.25), st.transition - s0)
+    p1, pts1 = _section(s0, st.transition, m0, mt, 0.0, tail1, tail1,
+                        ("ảnh 1", "ảnh 1", "lặp nhịp ảnh 1", "kết ảnh 1"))
 
-    burst = st.loop_start - st.transition
-    outro = end - st.loop_end
-    available = me - mt
-    if available < burst + outro:
-        # nhạc ngắn: ưu tiên giữ phần kết, rút ngắn đoạn bùng
-        outro_len = min(outro, available)
-        burst_len = max(available - outro_len, 0.0)
-        if burst_len > EPS:
-            pieces.append(Piece(mt, mt + burst_len, st.transition, "bùng"))
-        if outro_len > EPS:
-            pieces.append(Piece(me - outro_len, me, end - outro_len if burst_len > EPS else st.loop_end, "kết"))
-        return pieces
+    head2 = st.loop_start - st.transition
+    tail2 = end - st.loop_end if plan.tail_beats is None else plan.tail_beats
+    tail2 = min(max(tail2, 0.0), end - st.transition - head2)
+    unit2 = plan.loop_period or st.unit
+    # KẾT đặt cuối nhạc nhưng giữ đúng pha beat của công thức (lố cuối nhạc < 1 beat thì bị cắt)
+    # KẾT giữ trọn và đúng pha beat của công thức: video có thể dừng sớm hơn cuối nhạc < 1 beat
+    out_end = me
+    shift = ((me - mt) - (end - st.transition)) % 1.0
+    if EPS < shift < 1 - EPS and me - shift > mt + 0.25:
+        out_end = me - shift
+    p2, pts2 = _section(st.transition, end, mt, out_end, head2, tail2, unit2,
+                        ("bùng ảnh 2", "giữa ảnh 2", "lặp nhịp ảnh 2", "kết ảnh 2"))
+    bounds = sorted({s0, st.transition - tail1, st.transition, st.loop_start, end - tail2, end})
+    units = [(s0, st.transition, tail1), (st.transition, end, unit2)]
+    return Layout(p1 + p2, pts1 + pts2[1:], bounds, units, out_end)
 
-    if burst > EPS:
-        pieces.append(Piece(mt, mt + burst, st.transition, "bùng"))
-    loop_src_end = st.loop_end
-    if plan.loop_period:
-        loop_src_end = min(st.loop_start + plan.loop_period, end)
-    pieces += _cycle(mt + burst, me - outro, st.loop_start, loop_src_end, "lặp")
-    if outro > EPS:
-        pieces.append(Piece(me - outro, me, st.loop_end, "kết"))
-    return pieces
+
+def plan_pieces(formula: dict, st: Structure, plan: BeatPlan, end_beat_out: float) -> list[Piece]:
+    return plan_layout(formula, st, plan, end_beat_out).pieces
 
 
 # ---------------------------------------------------------------- dựng content
@@ -271,6 +343,7 @@ class ComposeResult:
     kept_slots: list[str]
     removed: list[str]
     beats_us: list[int]         # beat của nhạc mới (micro giây trong file nhạc), để ghi vào CapCut
+    checks: list[str] = field(default_factory=list)  # kết quả tự kiểm tra so với khung gốc
 
 
 class _Clock:
@@ -390,34 +463,72 @@ def _interp(items: list[tuple[float, dict]], beat: float) -> list[float]:
     return list(items[-1][1].get("values", []))
 
 
+def _kf_items(kf: dict, fk: dict) -> list[tuple[float, dict]]:
+    return sorted(zip(fk["beats"], kf.get("keyframe_list", [])), key=lambda x: x[0])
+
+
+def _kf_put(out: dict[int, dict], template: dict, t: int, values: list[float] | None = None) -> None:
+    item = copy.deepcopy(template)
+    item["id"] = _new_id()
+    if values is not None:
+        item["values"] = values
+    item["time_offset"] = t
+    out[t] = item
+
+
+def _kf_by_pieces(items, group: list[_Sub], clock: _Clock, start_us: int, dur: int) -> list[dict]:
+    """Keyframe đi theo các mảnh: phần giữ nguyên chạy y gốc, phần lặp lặp lại nhịp."""
+    out: dict[int, dict] = {}
+
+    def at(beat_out: float) -> int:
+        return min(max(clock.at(beat_out) - start_us, 0), dur)
+
+    for sub in group:
+        span = sub.src_b - sub.src_a
+        scale = (sub.out_b - sub.out_a) / span if span > EPS else 1.0
+        _kf_put(out, items[0][1], at(sub.out_a), _interp(items, sub.src_a))
+        for beat, item in items:
+            if sub.src_a < beat < sub.src_b:
+                _kf_put(out, item, at(sub.out_a + (beat - sub.src_a) * scale))
+        _kf_put(out, items[-1][1], at(sub.out_b), _interp(items, sub.src_b))
+    return [out[t] for t in sorted(out)]
+
+
+def _kf_by_warp(items, layout: "Layout", clock: _Clock, start_us: int, dur: int) -> list[dict]:
+    """Keyframe giãn theo thời gian: chuyển động chậm (zoom dài) kéo đều ra, không chạy lại."""
+    out: dict[int, dict] = {}
+    over = None
+    for beat, item in items:
+        for side in ("lo", "hi"):
+            t = clock.at(layout.unwarp(beat, side)) - start_us
+            if t > dur:
+                if over is None:
+                    over = item
+                continue
+            _kf_put(out, item, max(t, 0))
+    if over is not None and dur not in out:
+        _kf_put(out, over, dur)
+    return [out[t] for t in sorted(out)]
+
+
+def _is_fast(beats: list[float], layout: "Layout", unit: float) -> bool:
+    """Keyframe dày (rung, giật) trong vùng bị giãn: phải lặp theo nhịp, không được kéo chậm."""
+    for a, b in layout.stretched():
+        inside = sorted(x for x in beats if a - EPS <= x <= b + EPS)
+        if any(y - x <= unit + EPS for x, y in zip(inside, inside[1:])):
+            return True
+    return False
+
+
 def _keyframes(seg: dict, f: dict, group: list[_Sub], clock: _Clock, start_us: int, dur: int) -> None:
     for kf, fk in zip(seg.get("common_keyframes", []), f.get("keyframes", [])):
-        raw = kf.get("keyframe_list", [])
-        items = sorted(zip(fk["beats"], raw), key=lambda x: x[0])
-        if not items:
-            continue
-        out: dict[int, dict] = {}
-
-        def put(beat_src: float, beat_out: float, template: dict, values: list[float] | None = None):
-            item = copy.deepcopy(template)
-            item["id"] = _new_id()
-            if values is not None:
-                item["values"] = values
-            t = min(max(clock.at(beat_out) - start_us, 0), dur)
-            item["time_offset"] = t
-            out[t] = item
-
-        for sub in group:
-            shift = sub.out_a - sub.src_a
-            put(sub.src_a, sub.out_a, items[0][1], _interp(items, sub.src_a))
-            for beat, item in items:
-                if sub.src_a < beat < sub.src_b:
-                    put(beat, beat + shift, item)
-            put(sub.src_b, sub.out_b, items[-1][1], _interp(items, sub.src_b))
-        kf["keyframe_list"] = [out[t] for t in sorted(out)]
+        items = _kf_items(kf, fk)
+        if items:
+            kf["keyframe_list"] = _kf_by_pieces(items, group, clock, start_us, dur)
 
 
-def _animations(seg: dict, f: dict, index: dict, clock: _Clock, out_start: float, dur: int) -> None:
+def _animations(seg: dict, f: dict, index: dict, clock: _Clock, out_start: float, dur: int,
+                first: bool = True, last: bool = True) -> None:
     beats = {a["anim_id"]: a["end_beat"] - a["start_beat"] for a in f.get("animations", [])}
     period = clock.period_us(out_start)
     for ref in seg.get("extra_material_refs", []):
@@ -430,8 +541,9 @@ def _animations(seg: dict, f: dict, index: dict, clock: _Clock, out_start: float
             adur = round(length * period) if length is not None else a.get("duration", 0)
             adur = min(max(adur, 0), dur)
             if kind == "in":
-                a["start"], a["duration"] = 0, adur
+                a["start"], a["duration"] = 0, adur if first else 0
             elif kind == "out":
+                adur = adur if last else 0
                 a["start"], a["duration"] = dur - adur, adur
             else:                                   # group / loop: phủ hết đoạn
                 a["start"], a["duration"] = 0, dur
@@ -465,8 +577,138 @@ def _formula_clock(formula: dict, content: dict):
 
 
 def _matches(name: str, removed: list[str]) -> bool:
-    low = (name or "").lower()
-    return any(r and r.lower() in low for r in removed)
+    low = (name or "").strip().lower()
+    return any(r and r.strip().lower() == low for r in removed)
+
+
+def _transition(seg: dict, f: dict, index: dict, clock: _Clock, out_end: float, dur: int) -> None:
+    if "transition" not in f:
+        return
+    tr_id = next((r for r in seg.get("extra_material_refs", []) if index.get(r, ("", {}))[0] == "transitions"), None)
+    if tr_id:
+        index[tr_id][1]["duration"] = min(round(f["transition"]["beats"] * clock.period_us(out_end)), dur)
+
+
+def _is_continuous(f: dict, layout: Layout) -> bool:
+    """Ảnh/lớp phủ dài hơn một nhịp lặp: một đoạn duy nhất, không nhân bản theo nhịp.
+    Hiệu ứng luôn giữ đúng độ dài gốc (đi theo mảnh), không bị kéo giãn."""
+    if f["track_type"] == "effect":
+        return False
+    a, b = f["start_beat"], f["end_beat"]
+    return b - a > layout.unit_at((a + b) / 2) + EPS
+
+
+def _set_speed(seg: dict, index: dict, speed: float) -> None:
+    seg["speed"] = speed
+    for ref in seg.get("extra_material_refs", []):
+        category, mat = index.get(ref, ("", {}))
+        if category == "speeds":
+            mat["speed"] = speed
+
+
+def _video_chunks(f: dict, layout: Layout) -> list[_Sub]:
+    """Video phủ dài: phần giữ nguyên chạy y gốc; phần bị giãn phát lại đoạn đó nhiều lần ở tốc
+    độ gần 1x thay vì làm chậm cả clip. Các mảnh liền mạch trong clip được gộp lại."""
+    a, b = f["start_beat"], f["end_beat"]
+    raw: list[_Sub] = []
+    for (s1, o1), (s2, o2) in zip(layout.points, layout.points[1:]):
+        lo, hi = max(s1, a), min(s2, b)
+        if s2 - s1 < EPS:
+            if lo <= hi and o2 - o1 > EPS and raw:      # GIỮA dài 0: lặp lại mảnh trước đó
+                prev = raw[-1]
+                span = min(prev.src_b - prev.src_a, layout.unit_at(lo))
+                n = max(1, round((o2 - o1) / span)) if span > EPS else 1
+                step = (o2 - o1) / n
+                raw += [_Sub(o1 + k * step, o1 + (k + 1) * step, prev.src_b - span, prev.src_b) for k in range(n)]
+            continue
+        if hi - lo < EPS:
+            continue
+        oa, ob = layout.unwarp(lo, "hi"), layout.unwarp(hi, "lo")
+        src_len, out_len = hi - lo, ob - oa
+        if abs(out_len - src_len) <= 0.05:
+            raw.append(_Sub(oa, ob, lo, hi))
+            continue
+        if out_len < src_len:                 # nhạc ngắn: cắt bớt phần GIỮA của clip, không tua nhanh
+            if out_len > 1e-3:
+                raw.append(_Sub(oa, ob, lo, lo + out_len))
+            continue
+        # phát nguyên một lần, phần dư lặp lại đoạn ngay trước KẾT (tối đa 8 beat) để nối liền vào KẾT
+        extra = out_len - src_len
+        rep = min(src_len, 8.0)
+        n = round(extra / rep)
+        if n == 0:
+            raw.append(_Sub(oa, ob, lo, hi))
+            continue
+        raw.append(_Sub(oa, oa + src_len, lo, hi))
+        step = extra / n
+        raw += [_Sub(oa + src_len + k * step, oa + src_len + (k + 1) * step, hi - rep, hi) for k in range(n)]
+    merged: list[_Sub] = []
+    for c in raw:
+        if merged and abs(merged[-1].src_b - c.src_a) < EPS and abs(merged[-1].out_b - c.out_a) < EPS:
+            merged[-1] = _Sub(merged[-1].out_a, c.out_b, merged[-1].src_a, c.src_b)
+        else:
+            merged.append(c)
+    return merged
+
+
+def _place_video_overlay(seg: dict, f: dict, layout: Layout, clock: _Clock, index: dict, content: dict,
+                         formula_time) -> list[dict] | None:
+    template = copy.deepcopy(seg)
+    src0 = template["source_timerange"]
+    speed0 = template.get("speed") or 1.0
+    chunks = [c for c in _video_chunks(f, layout) if clock.at(c.out_a) < clock.duration]
+    if not chunks:
+        return None
+    made: list[dict] = []
+    for i, c in enumerate(chunks):
+        target = seg if i == 0 else _clone_segment(template, index, content)[0]
+        start_us = clock.at(c.out_a)
+        dur = max(min(clock.at(c.out_b), clock.duration) - start_us, clock.frame_us)
+        src_start = src0.get("start", 0) + round((formula_time(c.src_a) - formula_time(f["start_beat"])) * speed0)
+        src_dur = round((formula_time(c.src_b) - formula_time(c.src_a)) * speed0)
+        full = clock.at(c.out_b) - start_us
+        if full > dur:                       # bị cắt ở cuối video: bỏ phần cuối clip
+            src_dur = round(src_dur * dur / full)
+        target["target_timerange"] = {"start": start_us, "duration": dur}
+        target["source_timerange"] = {"start": max(src_start, 0), "duration": max(src_dur, 1)}
+        new_speed = src_dur / dur
+        _set_speed(target, index, speed0 if abs(new_speed - speed0) <= speed0 * 0.002 else round(new_speed, 6))
+        for kf, fk in zip(target.get("common_keyframes", []), f.get("keyframes", [])):
+            items = _kf_items(kf, fk)
+            if items:
+                kf["keyframe_list"] = _kf_by_pieces(items, [c], clock, start_us, dur)
+        _animations(target, f, index, clock, c.out_a, dur, first=i == 0, last=i == len(chunks) - 1)
+        _transition(target, f, index, clock, c.out_b, dur)
+        if i:
+            made.append(target)
+    return made
+
+
+def _place_continuous(seg: dict, f: dict, layout: Layout, pieces: list[Piece], clock: _Clock, index: dict,
+                      formula_time) -> bool:
+    """Ảnh/lớp phủ ảnh: một đoạn duy nhất. Chuyển động chậm giãn đều; rung/giật lặp theo nhịp."""
+    start_us = clock.at(layout.unwarp(f["start_beat"], "lo"))
+    if start_us >= clock.duration:
+        return False
+    end_us = clock.at(layout.unwarp(f["end_beat"], "hi"))
+    dur = max(min(end_us - start_us, clock.duration - start_us), clock.frame_us)
+    seg["target_timerange"] = {"start": start_us, "duration": dur}
+    mat = index.get(seg["material_id"], ("", {}))[1]
+    if seg.get("source_timerange"):
+        _source(seg, mat, f, [_Sub(0, 0, f["start_beat"], f["end_beat"])], formula_time, dur)
+    group = [sub for g in _subs(f, pieces) for sub in g]
+    unit = layout.unit_at((f["start_beat"] + f["end_beat"]) / 2)
+    for kf, fk in zip(seg.get("common_keyframes", []), f.get("keyframes", [])):
+        items = _kf_items(kf, fk)
+        if not items:
+            continue
+        if group and _is_fast(fk["beats"], layout, unit):
+            kf["keyframe_list"] = _kf_by_pieces(items, group, clock, start_us, dur)
+        else:
+            kf["keyframe_list"] = _kf_by_warp(items, layout, clock, start_us, dur)
+    _animations(seg, f, index, clock, layout.unwarp(f["start_beat"]), dur)
+    _transition(seg, f, index, clock, layout.unwarp(f["end_beat"], "hi"), dur)
+    return True
 
 
 def compose(content: dict, formula: dict, grid: BeatGrid, music_duration_s: float,
@@ -475,11 +717,13 @@ def compose(content: dict, formula: dict, grid: BeatGrid, music_duration_s: floa
     st = clamp_structure(structure or default_structure(formula), formula)
     g = apply_density(grid, plan.density)
     end_beat_out = plan.end_index if plan.end_index is not None else g.to_beat(music_duration_s - plan.offset_ms / 1000)
-    pieces = plan_pieces(formula, st, plan, end_beat_out)
+    layout = plan_layout(formula, st, plan, end_beat_out)
+    pieces = layout.pieces
     s0 = float(formula["start_beat"])
     clock = _Clock(g, plan.start_index + (s0 - round(s0)), plan.offset_ms / 1000,
-                   formula["canvas"].get("fps") or 30.0, end_beat_out, music_duration_s)
+                   formula["canvas"].get("fps") or 30.0, layout.end, music_duration_s)
 
+    original = copy.deepcopy(content)
     index = _index(content)
     formula_time = _formula_clock(formula, content)
     by_id = {s["id"]: (ti, s) for ti, t in enumerate(content["tracks"]) for s in t["segments"]}
@@ -487,6 +731,7 @@ def compose(content: dict, formula: dict, grid: BeatGrid, music_duration_s: floa
     if missing:
         raise ValueError(f"Project mẫu đã bị sửa sau khi học, thiếu {len(missing)} đoạn. Hãy học lại công thức.")
 
+    slots = set(formula.get("slots") or [])
     drop: set[str] = set()
     removed: list[str] = []
     new_segments: list[tuple[int, dict]] = []
@@ -496,14 +741,24 @@ def compose(content: dict, formula: dict, grid: BeatGrid, music_duration_s: floa
             drop.add(f["id"])
             removed.append(f.get("name", ""))
             continue
+        point = (f["end_beat"] - f["start_beat"] < EPS
+                 or seg["target_timerange"]["duration"] <= 2.5 * US / (formula["canvas"].get("fps") or 30.0))
+        if not point and (f["id"] in slots or _is_continuous(f, layout)):
+            mat = index.get(seg["material_id"], ("", {}))[1]
+            if f["id"] not in slots and mat.get("type") == "video" and seg.get("source_timerange"):
+                made = _place_video_overlay(seg, f, layout, clock, index, content, formula_time)
+                if made is None:
+                    drop.add(f["id"])
+                else:
+                    new_segments += [(ti, m) for m in made]
+            elif not _place_continuous(seg, f, layout, pieces, clock, index, formula_time):
+                drop.add(f["id"])
+            continue
         groups = _subs(f, pieces)
         if not groups:
             drop.add(f["id"])
             continue
         template = copy.deepcopy(seg)  # bản gốc chưa sửa, để nhân bản
-        # hiệu ứng chớp 1-2 khung hình: giữ đúng độ dài gốc, không co giãn theo beat
-        point = (f["end_beat"] - f["start_beat"] < EPS
-                 or seg["target_timerange"]["duration"] <= 2.5 * US / (formula["canvas"].get("fps") or 30.0))
         for gi, group in enumerate(groups):
             start_us = clock.at(group[0].out_a)
             if start_us >= clock.duration:
@@ -516,6 +771,7 @@ def compose(content: dict, formula: dict, grid: BeatGrid, music_duration_s: floa
                 target, _ = _clone_segment(template, index, content)
                 new_segments.append((ti, target))
             if point:
+                # hiệu ứng chớp 1-2 khung hình: giữ đúng độ dài gốc, không co giãn theo beat
                 dur = max(template["target_timerange"]["duration"], clock.frame_us)
             else:
                 dur = max(clock.at(group[-1].out_b) - start_us, clock.frame_us)
@@ -525,12 +781,7 @@ def compose(content: dict, formula: dict, grid: BeatGrid, music_duration_s: floa
             _source(target, mat, f, group, formula_time, dur)
             _keyframes(target, f, group, clock, start_us, dur)
             _animations(target, f, index, clock, group[0].out_a, dur)
-            if "transition" in f:
-                tr_id = next((r for r in target.get("extra_material_refs", [])
-                              if index.get(r, ("", {}))[0] == "transitions"), None)
-                if tr_id:
-                    tr = index[tr_id][1]
-                    tr["duration"] = min(round(f["transition"]["beats"] * clock.period_us(group[-1].out_b)), dur)
+            _transition(target, f, index, clock, group[-1].out_b, dur)
 
     for ti, seg in new_segments:
         content["tracks"][ti]["segments"].append(seg)
@@ -542,7 +793,13 @@ def compose(content: dict, formula: dict, grid: BeatGrid, music_duration_s: floa
     kept = [sid for sid in formula.get("slots", []) if sid not in drop]
     lo, hi = clock.music_start_s, clock.music_start_s + clock.duration / US
     beats_us = [round((t + plan.offset_ms / 1000) * US) for t in g.times if lo - 0.01 <= t + plan.offset_ms / 1000 <= hi + 0.01]
-    return ComposeResult(clock.duration, clock.music_start_s, g.tempo, pieces, kept, sorted(set(removed)), beats_us)
+    from .verify import check_structure
+    try:
+        checks = check_structure(formula, original, content, layout, clock)
+    except Exception as e:  # kiểm tra không được làm hỏng việc tạo project
+        checks = [f"⚠ không tự kiểm tra được: {e}"]
+    return ComposeResult(clock.duration, clock.music_start_s, g.tempo, pieces, kept, sorted(set(removed)),
+                         beats_us, checks)
 
 
 def write_beat_marks(content: dict, music_segment_id: str, beats_us: list[int]) -> None:

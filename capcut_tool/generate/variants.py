@@ -306,6 +306,9 @@ def run_batch(formula: dict, plans: list[VariantPlan], musics: list,
             extra = f" · {', '.join(changes)}" if changes else ""
             if result.summary:
                 extra += f"\n   ghép: {result.summary}"
+            bad = [c for c in result.checks if c.startswith("⚠")]
+            if result.checks:
+                extra += "\n   kiểm tra: " + ("; ".join(bad) if bad else "khớp khung gốc ✓")
             lines.append(
                 f"✓ {label}: {result.tempo:.0f} BPM, {result.duration_s:.1f}s, "
                 f"{len(result.slots)} ô thay, {where}{cut}{extra}\n"

@@ -121,6 +121,11 @@ def parse_offline(text: str, formula: dict, grid: BeatGrid, plan: BeatPlan) -> t
         p.loop_period = _num(m.group(1))
         notes.append(f"đoạn lặp dài {p.loop_period:g} beat")
 
+    m = re.search(rf"(?:giu\s*)?(?:doan\s*)?ket(?!\s*thuc)\D{{0,10}}?{N}\s*(?:beat|nhip)", t)
+    if m:
+        p.tail_beats = _num(m.group(1))
+        notes.append(f"giữ nguyên {p.tail_beats:g} beat kết của ảnh cuối")
+
     m = re.search(rf"(?:beat|nhip)\D{{0,6}}(som|muon|lech)\D{{0,4}}{N}\s*ms", t)
     if m:
         ms = _num(m.group(2))
@@ -176,14 +181,14 @@ def _shift_start(p: BeatPlan, new_start: int) -> BeatPlan:
 
 
 AI_SYSTEM = """Bạn là trợ lý dựng video CapCut. Người dùng miêu tả bằng tiếng Việt cách muốn
-ghép một khung mẫu (phần đầu -> chuyển cảnh -> đoạn bùng -> đoạn lặp theo beat -> kết) lên nhạc mới.
+ghép một khung mẫu lên nhạc mới: ảnh 1 -> chuyển cảnh -> ảnh 2 (bùng -> giữa lặp theo nhịp -> kết giữ nguyên).
 Hãy chuyển miêu tả thành thông số. Chỉ điền các khóa người dùng thật sự nhắc tới, còn lại để null.
 Quy ước: "beat N" đếm từ đầu video, beat 1 là beat mở đầu video.
 Trả về đúng JSON:
 {"transition_beat": int|null, "start_seconds": number|null, "start_music_beat": int|null,
  "duration_seconds": number|null, "to_music_end": bool|null, "density": 0.5|1|2|null,
  "remove_effects": [tên hiệu ứng lấy đúng trong danh sách] , "keep_all_effects": bool|null,
- "intro_unit_beats": number|null, "loop_period_beats": number|null, "offset_ms": number|null,
+ "intro_unit_beats": number|null, "loop_period_beats": number|null, "tail_beats": number|null, "offset_ms": number|null,
  "note": "tóm tắt ngắn những gì đã hiểu"}"""
 
 
@@ -245,6 +250,8 @@ def _apply_ai(data: dict, formula: dict, grid: BeatGrid, plan: BeatPlan) -> Beat
         p.intro_unit = float(data["intro_unit_beats"])
     if data.get("loop_period_beats"):
         p.loop_period = float(data["loop_period_beats"])
+    if data.get("tail_beats"):
+        p.tail_beats = float(data["tail_beats"])
     if data.get("offset_ms") is not None:
         p.offset_ms = float(data["offset_ms"])
     return p

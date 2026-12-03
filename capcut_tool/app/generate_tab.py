@@ -17,6 +17,7 @@ from ..generate.build import build_content, generate, make_caption
 from ..generate.compose import BeatPlan, default_plan, music_grid
 from ..generate.describe import parse_description
 from ..generate.variants import plan_variants, run_batch
+from ..generate.verify import compare_videos
 from ..generate.writer import capcut_running
 from ..media import IMAGE_EXT, VIDEO_EXT
 from .ai_dialog import AIConfigDialog
@@ -140,6 +141,9 @@ class GenerateTab(QWidget):
         self.style_hint = QLineEdit(settings.get("style_hint"), placeholderText="Gợi ý phong cách cho AI viết tiêu đề, ví dụ: ảnh couple, tone neon")
         self.dry_btn = QPushButton("Chạy thử (không ghi vào CapCut)")
         self.create_btn = QPushButton("Tạo mẫu trong CapCut")
+        self.compare_btn = QPushButton("So video đã xuất…")
+        self.compare_btn.setToolTip("Xuất video khung gốc và video đầu ra từ CapCut, rồi chọn 2 file để tool so "
+                                    "đoạn mở đầu và đoạn kết theo beat (độ sáng, chuyển động, mờ dần)")
         self.create_btn.setObjectName("primary")
         self.log = QPlainTextEdit(readOnly=True)
 
@@ -191,6 +195,7 @@ class GenerateTab(QWidget):
         buttons.addWidget(self.style_hint, 1)
         buttons.addWidget(self.dry_btn)
         buttons.addWidget(self.create_btn)
+        buttons.addWidget(self.compare_btn)
 
         layout = QVBoxLayout(self)
         layout.addLayout(top)
@@ -218,6 +223,7 @@ class GenerateTab(QWidget):
         self.batch_btn.clicked.connect(lambda: self._run_batch(dry=False))
         self.ai_config_btn.clicked.connect(self._configure_ai)
         self.beat_btn.clicked.connect(self._open_beat_editor)
+        self.compare_btn.clicked.connect(self._compare_videos)
         self.dynamic.toggled.connect(self._dynamic_toggled)
         self.edit_desc.textChanged.connect(lambda _t: self._update_beat_label())
         self.music_list.currentRowChanged.connect(lambda _r: self._update_beat_label())
@@ -474,6 +480,8 @@ class GenerateTab(QWidget):
                        if result.truncated_s > 0.05 else "")
                 if result.summary:
                     cut += f"\n   ghép: {result.summary}"
+                if result.checks:
+                    cut += "\n   kiểm tra so với khung gốc:" + "".join(f"\n     {c}" for c in result.checks)
                 lines.append(
                     f"✓ {label}: {result.tempo:.0f} BPM, dài {result.duration_s:.1f}s, {where}{cut}\n"
                     f"   ô thay: {', '.join(p.name for p in result.materials)}\n"
@@ -552,6 +560,31 @@ class GenerateTab(QWidget):
             self.drafts_created.emit()
         else:
             self._write("Không tạo được mẫu nào, xem lỗi ở trên.")
+
+    def _compare_videos(self) -> None:
+        video_filter = "Video (*.mp4 *.mov *.m4v *.webm *.mkv)"
+        start = self.settings.get("compare_dir") or str(Path.home() / "Videos")
+        original, _ = QFileDialog.getOpenFileName(self, "Chọn video KHUNG GỐC (xuất từ CapCut)", start, video_filter)
+        if not original:
+            return
+        output, _ = QFileDialog.getOpenFileName(self, "Chọn video ĐẦU RA của tool (xuất từ CapCut)",
+                                                str(Path(original).parent), video_filter)
+        if not output:
+            return
+        self.settings.set("compare_dir", str(Path(original).parent))
+        self.compare_btn.setEnabled(False)
+        self._write(f"Đang so {Path(output).name} với {Path(original).name}…")
+
+        def done(lines: list[str]) -> None:
+            for line in lines:
+                self._write(line)
+            self.compare_btn.setEnabled(True)
+
+        def failed(message: str) -> None:
+            self._write(f"✗ Không so được video: {message}")
+            self.compare_btn.setEnabled(True)
+
+        run_in_background(lambda: compare_videos(original, output), done, failed)
 
     def _failed(self, message: str) -> None:
         self._write(f"✗ Lỗi: {message}")

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import random
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -35,6 +35,7 @@ class BuildResult:
     music: Path               # nhạc thực sự đã dùng
     truncated_s: float = 0.0  # số giây cuối mẫu bị cắt vì nhạc ngắn hơn công thức
     summary: str = ""         # mô tả cách ghép các phần (chế độ link động)
+    checks: list[str] = field(default_factory=list)  # tự kiểm tra so với khung gốc
 
 
 def formula_music(formula: dict) -> Path:
@@ -105,7 +106,7 @@ def _build_dynamic(content: dict, formula: dict, music, same_music: bool, materi
     if result.removed:
         summary += f" · bỏ hiệu ứng: {', '.join(result.removed)}"
     return BuildResult(content, result.tempo, result.duration / 1_000_000, result.music_start_s,
-                       used, result.kept_slots, music.path, 0.0, summary)
+                       used, result.kept_slots, music.path, 0.0, summary, result.checks)
 
 
 def template_info(formula: dict, result: BuildResult, style_hint: str = "") -> TemplateInfo:
