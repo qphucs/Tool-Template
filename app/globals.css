@@ -20,3 +20,6 @@ button,input,select,textarea{font:inherit}button{cursor:pointer}button:focus-vis
 .license-device b,.license-device small{display:block}.license-device b{font-size:9px}.license-device small{font-size:8px;color:#858795;margin-top:3px;line-height:1.4}
 
 .license-device button{display:block;margin-top:5px;padding:2px 0;border:0;background:none;color:#6d55d9;font-size:8px;font-weight:600;cursor:pointer}.license-expanded-row>td{padding:12px 16px;background:#faf9ff;border-top:0}.license-expanded-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 24px}.license-expanded-grid small,.license-expanded-grid b{display:block}.license-expanded-grid small{font-size:8px;color:#898a98;margin-bottom:4px}.license-expanded-grid b{font-size:9px;font-weight:500;line-height:1.5;overflow-wrap:anywhere}
+
+.studio-credit{font-size:8px;color:#a0a1ad;text-align:center;line-height:1.4;padding:9px 2px 1px}
+@media(max-width:780px){.studio-credit{display:none}}

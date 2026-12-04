@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import time
 import traceback
@@ -80,12 +81,15 @@ def process(job: dict) -> None:
     result, output_dir = analyze_video(source, read_text=False, progress=progress)
     project_dir = DATA_ROOT / "projects" / project_id
     project_dir.mkdir(parents=True, exist_ok=True)
-    analysis_file = project_dir / "analysis.json"
-    analysis_file.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-    summary_source = output_dir / "summary.jpg"
-    summary_target = project_dir / "summary.jpg"
-    if summary_source.exists():
-        summary_target.write_bytes(summary_source.read_bytes())
+    try:
+        analysis_file = project_dir / "analysis.json"
+        analysis_file.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        summary_source = output_dir / "summary.jpg"
+        summary_target = project_dir / "summary.jpg"
+        if summary_source.exists():
+            summary_target.write_bytes(summary_source.read_bytes())
+    finally:
+        shutil.rmtree(output_dir, ignore_errors=True)
     update_project(project_id, status="Analysis complete", progress="Đã phân tích xong các cảnh", analysisFile="analysis.json", analysisError="")
     update_job(job["id"], status="COMPLETED", finishedAt=datetime.now(timezone.utc).isoformat())
 
