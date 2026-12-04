@@ -20,6 +20,8 @@ http://127.0.0.1:3100/api/license/validate
 
 HTTP chỉ được cho phép trên loopback của chính máy này để chạy local. Đảm bảo Next.js đã sẵn sàng và `DATABASE_URL` kết nối được Neon. Sau đó chạy `Mo Tool CapCut.bat` và nhập key vừa tạo trong trang quản trị.
 
+Sau khi kích hoạt thành công, app lưu key cùng gói và hạn dùng (mã hóa DPAPI) trong `LOCALAPPDATA\CapCutTemplateTool\license.dat`. Những lần mở sau app vào thẳng công cụ mà không gọi lại máy chủ; khi quá `expires_at`, app yêu cầu xác thực lại. Key bị thu hồi trên máy chủ chỉ được phát hiện ở lần xác thực kế tiếp hoặc khi hết hạn.
+
 ## Dùng trên máy khách qua Internet
 
 Khi phát hành desktop app cho máy khác, triển khai Next.js lên host có HTTPS và Neon access. Đặt biến `CAPCUT_LICENSE_API_URL` trên máy khách thành URL HTTPS đầy đủ, ví dụ:
@@ -55,11 +57,11 @@ Cả hai dịch vụ có thể tính phí theo lượt. App sẽ hỏi xác nh�
 
 The desktop Marketing tab lets the user choose OpenAI or Google Gemini and then choose an image model. The app remembers the last selection. Configure the provider's API key in **AI / API key** or with `OPENAI_API_KEY`, `GEMINI_API_KEY`, or `GOOGLE_API_KEY`. Image and video requests may be billed; the app asks before sending each prompt.
 
-The desktop window footer shows the license plan, expiry date (or no-expiry status), and activated-device status. It never displays the license key.
+The desktop window footer shows the license plan, expiry date (or no-expiry status), and activated-device status. It never displays the license key. Tab **Cài đặt** shows the plan, expiry, activation state and bound device, allows entering a new key, and configures the AI/Ollama model used for content drafting.
 
 ## Quy trình AI soạn nội dung và admin duyệt
 
-Trong Marketing Studio, tab **AI soạn nội dung & duyệt** hỏi sản phẩm, khách hàng, mục tiêu, ưu đãi, nền tảng và giọng điệu. Nội dung, caption, hashtag và prompt ảnh/video được soạn bằng Ollama local, không mất phí API. Cần cài Ollama, chạy `ollama pull qwen2.5`, sau đó để dịch vụ chạy tại `http://localhost:11434` (có thể đổi model/URL trong tab).
+Trong Marketing Studio, tab **AI soạn nội dung & duyệt** hỏi sản phẩm, khách hàng, mục tiêu, ưu đãi, nền tảng và giọng điệu. Nội dung, caption, hashtag và prompt ảnh/video được soạn bằng Ollama local, không mất phí API. Cần cài Ollama, chạy `ollama pull qwen2.5`, sau đó để dịch vụ chạy tại `http://localhost:11434` (có thể đổi model/URL trong tab **Cài đặt** hoặc ngay trong tab soạn nội dung).
 
 Bản nháp không tự tạo media và không tự đăng. Chọn Telegram để gửi bot token, chat ID và user ID của admin; admin duyệt bằng `/approve MA` hay từ chối bằng `/reject MA` (thay `MA` bằng mã hiện trong tin nhắn). Giữ desktop app mở để nhận phản hồi bot. Chọn Zalo để gửi JSON tới webhook HTTPS của OA/automation; admin gửi lại mã duyệt cho người vận hành nhập trong app. Sau khi duyệt, bấm **Áp dụng prompt đã duyệt**; thao tác này chỉ chuyển prompt sang trang ảnh/video, chưa chạy tạo media.
 
