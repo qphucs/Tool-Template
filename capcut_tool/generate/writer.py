@@ -34,6 +34,16 @@ def _capcut_id() -> str:
     return str(uuid.uuid4()).upper()
 
 
+def time_name(when: datetime | None = None) -> str:
+    """Tên mẫu theo ngày giờ tạo, vd "27/12 - 12:55".
+
+    Windows không cho dấu / và : trong tên thư mục (CapCut lấy tên project theo thư mục),
+    nên dùng hai ký tự trông y hệt: ∕ (U+2215) và ꞉ (U+A789).
+    """
+    when = when or datetime.now()
+    return f"{when:%d}\u2215{when:%m} - {when:%H}\ua789{when:%M}"
+
+
 def _unique_folder(root: Path, name: str) -> Path:
     folder = root / name
     n = 1

@@ -1,7 +1,6 @@
 """Tab Tạo mẫu: ảnh/clip · nhạc & bắt beat · ảnh bìa · nhật ký, rồi tạo project mới trong CapCut."""
 from __future__ import annotations
 
-from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, Signal
@@ -16,6 +15,7 @@ from ..ai.client import AIConfig
 from ..formula.learn import list_formulas
 from ..caption.writer import Caption, write_caption
 from ..generate.build import OUTPUTS_DIR, generate_with_caption
+from ..generate.writer import time_name
 from ..generate.compose import BeatPlan, default_plan, music_grid
 from ..generate.cover import canvas_size, render_cover, write_cover
 from ..generate.cover_design import DEFAULT_HASHTAGS, load_template
@@ -523,7 +523,6 @@ class GenerateTab(QWidget):
         self.settings.set("cover_title2", self.title2.text())
         self.settings.set("post_hashtags", " ".join(hashtags))
         config = AIConfig.load(self.settings)
-        stamp = datetime.now().strftime("%d%m %H%M")
         self._set_busy(True)
         self._write(f"\n=== Tạo mẫu · khung {formula['name']} · {len(musics)} mẫu")
         lines: list[str] = []  # nhật ký phân tích miêu tả được ghi vào đây trước
@@ -540,7 +539,7 @@ class GenerateTab(QWidget):
         def work():
             for music in musics:
                 label = Path(music).name if music else "nhạc của khung mẫu"
-                name = f"{formula['name']} - {Path(music).stem if music else 'ảnh mới'} {stamp}"
+                name = time_name()  # tên theo ngày giờ tạo, vd 27/12 - 12:55
                 try:
                     folder, result, caption = generate_with_caption(formula, music, materials, name,
                                                                     caption_factory=make_caption,
