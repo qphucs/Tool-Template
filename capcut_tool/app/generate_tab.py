@@ -19,11 +19,13 @@ from ..generate.compose import BeatPlan, default_plan, music_grid
 from ..generate.cover import canvas_size, render_cover, write_cover
 from ..generate.describe import parse_description
 from ..generate.writer import capcut_running
-from ..media import IMAGE_EXT, VIDEO_EXT
+from ..media import AUDIO_EXT, IMAGE_EXT, VIDEO_EXT, extract_audio
 from .beat_editor import BeatEditorDialog
 from .common import Settings, error, run_in_background
 
-AUDIO_FILTER = "Nhạc (*.mp3 *.m4a *.wav *.aac *.flac *.ogg)"
+AUDIO_FILTER = ("Nhạc hoặc video (" + " ".join(f"*{e}" for e in sorted(AUDIO_EXT | VIDEO_EXT)) + ");;"
+                "Nhạc (" + " ".join(f"*{e}" for e in sorted(AUDIO_EXT)) + ");;"
+                "Video (" + " ".join(f"*{e}" for e in sorted(VIDEO_EXT)) + ")")
 MEDIA_FILTER = "Ảnh/clip (" + " ".join(f"*{e}" for e in sorted(IMAGE_EXT | VIDEO_EXT)) + ")"
 THUMB = 44
 PREVIEW_H = 230
@@ -106,7 +108,8 @@ class GenerateTab(QWidget):
         self.music_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.add_music = QPushButton("Thêm…")
         self.remove_music = QPushButton("Bỏ")
-        self.music_hint = QLabel("Mỗi bài nhạc tạo một mẫu. Không thêm nhạc thì dùng nhạc của khung mẫu.")
+        self.music_hint = QLabel("Mỗi bài nhạc tạo một mẫu. Nhận cả video (tự tách tiếng ra mp3). "
+                                 "Không thêm nhạc thì dùng nhạc của khung mẫu.")
         self.music_hint.setObjectName("muted")
         self.music_hint.setWordWrap(True)
         self.beat_btn = QPushButton("Chia beat && chọn chuyển cảnh…")
@@ -338,11 +341,48 @@ class GenerateTab(QWidget):
 
     # ---------- danh sách file ----------
     def _add_music(self) -> None:
-        files, _ = QFileDialog.getOpenFileNames(self, "Chọn nhạc đã cắt sẵn", self.settings.get("music_dir"), AUDIO_FILTER)
-        if files:
-            self.settings.set("music_dir", str(Path(files[0]).parent))
-            _add_files(self.music_list, files)
+        files, _ = QFileDialog.getOpenFileNames(self, "Chọn nhạc hoặc video đã cắt sẵn",
+                                                self.settings.get("music_dir"), AUDIO_FILTER)
+        if not files:
+            return
+        self.settings.set("music_dir", str(Path(files[0]).parent))
+        audios = [f for f in files if Path(f).suffix.lower() not in VIDEO_EXT]
+        videos = [f for f in files if Path(f).suffix.lower() in VIDEO_EXT]
+        if audios:
+            _add_files(self.music_list, audios)
             self._update_beat_label()
+        if not videos:
+            return
+        self.add_music.setEnabled(False)
+        self.add_music.setText("Đang chuyển…")
+        self._write(f"Đang tách tiếng {len(videos)} video sang mp3…")
+
+        def work():
+            done, lines = [], []
+            for v in videos:
+                try:
+                    mp3 = extract_audio(v)
+                    done.append(str(mp3))
+                    lines.append(f"✓ {Path(v).name} → {mp3}")
+                except Exception as e:
+                    lines.append(f"✗ {Path(v).name}: {e}")
+            return done, lines
+
+        def finished(result) -> None:
+            done, lines = result
+            for line in lines:
+                self._write(line)
+            _add_files(self.music_list, done)
+            self._update_beat_label()
+            self.add_music.setEnabled(True)
+            self.add_music.setText("Thêm…")
+
+        def failed(message: str) -> None:
+            self._write(f"✗ Không chuyển được video: {message}")
+            self.add_music.setEnabled(True)
+            self.add_music.setText("Thêm…")
+
+        run_in_background(work, finished, failed)
 
     def _add_photos(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(self, "Chọn ảnh/clip theo thứ tự ô", self.settings.get("photo_dir"), MEDIA_FILTER)
