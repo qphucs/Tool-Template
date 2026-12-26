@@ -10,17 +10,9 @@ DATABASE_URL=<chuỗi-kết-nối-Neon>
 
 Restart Next.js after updating `.env.local`. The license admin page automatically loads and manages licenses from the database. Admin API routes accept only localhost and private network hosts; do not expose the admin page publicly.
 
-## Xác thực ứng dụng desktop trên cùng máy
+## Ứng dụng desktop
 
-Bấm đúp `Mo Tool.bat` ở thư mục gốc: file này tự bật máy chủ (nếu chưa chạy), chờ sẵn sàng rồi mở desktop app. Desktop app kết nối tới API cục bộ:
-
-```text
-http://127.0.0.1:3210/api/license/validate
-```
-
-HTTP chỉ được cho phép trên loopback của chính máy này để chạy local. Đảm bảo Next.js đã sẵn sàng và `DATABASE_URL` kết nối được Neon. Khi tool hiện màn hình kích hoạt, nhập key vừa tạo trong trang quản trị (mở `http://127.0.0.1:3210` trong lúc tool đang chạy). Đóng tool thì máy chủ do `Mo Tool.bat` bật cũng tự tắt.
-
-Sau khi kích hoạt thành công, app lưu key cùng gói và hạn dùng (mã hóa DPAPI) trong `LOCALAPPDATA\CapCutTemplateTool\license.dat`. Những lần mở sau app vào thẳng công cụ mà không gọi lại máy chủ; khi quá `expires_at`, app yêu cầu xác thực lại. Key bị thu hồi trên máy chủ chỉ được phát hiện ở lần xác thực kế tiếp hoặc khi hết hạn.
+Tool CapCut desktop không còn hỏi key bản quyền: bấm đúp `Mo Tool.bat` ở thư mục gốc là mở thẳng tool, không cần bật máy chủ này. Máy chủ và trang quản trị key vẫn giữ lại cho web.
 
 ## Dùng trên máy khách qua Internet
 

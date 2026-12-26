@@ -2,13 +2,11 @@
 from __future__ import annotations
 
 import sys
-from datetime import datetime
 
 from PySide6.QtWidgets import QApplication, QMainWindow, QTabWidget
 
 from .common import Settings
 from .generate_tab import GenerateTab
-from .license_gate import LicenseDialog
 from .learn_tab import LearnTab
 from .marketing_tab import MarketingTab
 from .publish_tab import PublishTab
@@ -39,7 +37,7 @@ QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; font-w
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, license_info: dict | None = None):
+    def __init__(self):
         super().__init__()
         self.setWindowTitle("CapCut Template Tool")
         self.resize(1180, 760)
@@ -57,19 +55,6 @@ class MainWindow(QMainWindow):
         tabs.setCurrentWidget(self.marketing_tab)
         self.setCentralWidget(tabs)
 
-        license_info = license_info or {}
-        plan = str(license_info.get("plan") or "Standard")
-        expiry = str(license_info.get("expires_at") or "")
-        if expiry:
-            try:
-                expiry_date = datetime.fromisoformat(expiry.replace("Z", "+00:00")).strftime("%d/%m/%Y")
-            except ValueError:
-                expiry_date = expiry[:10]
-            expiry_text = f"Hết hạn: {expiry_date}"
-        else:
-            expiry_text = "Không thời hạn"
-        self.statusBar().showMessage(f"Bản quyền: Gói {plan}  ·  {expiry_text}  ·  Đã kích hoạt trên 1 thiết bị")
-
         self.learn_tab.formulas_changed.connect(self.generate_tab.reload_formulas)
         self.generate_tab.drafts_created.connect(self.publish_tab.reload)
         self.generate_tab.drafts_created.connect(self.learn_tab.reload)
@@ -79,10 +64,6 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
-    license_dialog = LicenseDialog()
-    if license_dialog.exec() != LicenseDialog.DialogCode.Accepted:
-        return 0
-    window = MainWindow({"plan": license_dialog.license_plan,
-                         "expires_at": license_dialog.license_expires_at})
+    window = MainWindow()
     window.show()
     return app.exec()
