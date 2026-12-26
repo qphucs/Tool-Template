@@ -387,7 +387,8 @@ class GenerateTab(QWidget):
                                        "Nếu để trống, mẫu dùng ảnh bìa của khung gốc.")
             return
         formula = self._formula()
-        size = canvas_size({"canvas_config": formula.get("canvas")} if formula and formula.get("canvas") else None)
+        w, h = canvas_size({"canvas_config": formula.get("canvas")} if formula and formula.get("canvas") else None)
+        size = (max(1, w // 3), max(1, h // 3))  # xem trước nhỏ cho nhanh
         try:
             image, _ = render_cover(source, size, self.cover_template, self._cover_texts())
         except Exception as e:  # ảnh hỏng, clip không đọc được…

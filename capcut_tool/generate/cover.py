@@ -1,6 +1,11 @@
 """Ảnh bìa cho mẫu: ảnh nền từ một ảnh/clip + các lớp chữ của mẫu ảnh bìa, ghi thành draft_cover.jpg."""
 from __future__ import annotations
 
+import hashlib
+import json
+import shutil
+import time
+import uuid
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -8,8 +13,9 @@ from PySide6.QtGui import QImage, QPainter
 
 from ..media import VIDEO_EXT
 from .cover_design import COVERS_DIR, CoverTemplate, draw_layers
+from .writer import _write_contents
 
-LONG_SIDE = 1280  # CapCut chỉ dùng ảnh bìa làm hình thu nhỏ, không cần to hơn
+LONG_SIDE = 1920  # như ảnh bìa CapCut tự lưu khi bạn chọn ảnh bìa (1080×1920)
 
 
 def canvas_size(content: dict | None) -> tuple[int, int]:
@@ -65,13 +71,83 @@ def render_cover(source: str | Path, size: tuple[int, int], template: CoverTempl
     return image, boxes
 
 
+PLACEHOLDER = "##_draftpath_placeholder_0E685133-18CE-45ED-8CB8-2904A212EC80_##"  # CapCut hiểu là thư mục project
+
+
+def _web_cover_json(md5: str, size: int, width: int, height: int) -> dict:
+    """File thiết kế ảnh bìa của CapCut: một lớp ảnh phủ kín khung (như khi chọn ảnh bìa từ máy)."""
+    package = uuid.uuid4().hex
+    asset = {"source_path": "", "md5": md5, "size": size, "meta": json.dumps({"source": "graphic"})}
+    layout = {"x": 0, "y": 0, "width": width, "height": height, "translate": [0, 0, 0],
+              "scale": [1, 1, 1], "rotate": [0, 0, 0], "anchor": [0.5, 0.5]}
+    draft = {
+        "version": {"major": 1, "minor": 4, "patch": 4}, "flag": 799,
+        "header": {"type": "Header", "content_type": "template", "platform": "browser"},
+        "templates": [{
+            "canvas": {"width_v2": width, "height_v2": height, "unit": "px"},
+            "design_size": {"width_v2": width, "height_v2": height, "node_width_v2": width, "node_height_v2": height},
+            "layer_group": {"type": "group", "key": "group", "id": 57, "name": "", "visibility": True, "blend_mode": 0,
+                            "layout": {**layout, "type": "aspect_fit"}, "child": [
+                {"type": "base", "key": "base", "id": 56, "name": "", "blend_mode": 0, "visibility": True,
+                 "layout": {**layout, "type": "center", "clip_info": [0, 0, width, height]},
+                 "elements": [{"key": "everphoto", "md5": md5, "resource_id": md5, "is_background": False,
+                               "alpha": 1, "id": md5, "is_intelligent_cutout": False}],
+                 "edit_params": [], "extra": {}, "alpha": 1}]}}],
+        "draft_id": package, "draft_title": "Untitled image",
+    }
+    meta = {"draft": {"id": package, "name": "Untitled image", "type": 5, "duration": 0,
+                      "updateTime": int(time.time() * 1000), "size": size, "segmentCount": 0, "version": "1.0.0",
+                      "platformSupport": "browser",
+                      "canvasInfo": {"width": width, "height": height, "sizeUnit": "px",
+                                     "pageInfoList": [{"width": width, "height": height, "unit": "px",
+                                                       "page": "cover.jpg", "sizeUnit": "px"}], "pageCount": 1},
+                      "coverUrl": "cover.jpg", "cover": "cover.jpg"}}
+    return {"packageId": package, "draftAllEverAsserts": [asset], "draftData": json.dumps(draft),
+            "materials": {"effects": [], "vimo_effects": [], "brand_resources": [], "template_file_infos": []},
+            "packageType": 5, "draftUsedEverAsserts": [asset], "draftMeta": json.dumps(meta)}
+
+
+def install_cover(folder: Path, image: QImage) -> None:
+    """Cài ảnh bìa vào project như khi tự chọn ảnh bìa trong CapCut, để mở/thoát project vẫn giữ.
+
+    Chỉ ghi draft_cover.jpg thì CapCut chụp lại khung hình đầu mỗi lần lưu project; còn khi mục
+    "cover" trỏ tới ảnh trong Resources/cover (kiểu web_cover), CapCut dùng ảnh đó.
+    """
+    folder = Path(folder)
+    cover_dir = folder / "Resources" / "cover"
+    shutil.rmtree(cover_dir, ignore_errors=True)            # ảnh bìa cũ của khung mẫu (nếu có)
+    (cover_dir / "Asset").mkdir(parents=True, exist_ok=True)
+    name = f"{uuid.uuid4()}.jpg"
+    asset = cover_dir / "Asset" / name
+    if not image.save(str(asset), "JPG", 95):
+        raise OSError(f"Không ghi được {asset}")
+    shutil.copy2(asset, cover_dir / "web_cover_origin_img.jpg")
+    shutil.copy2(asset, folder / "draft_cover.jpg")
+    data = asset.read_bytes()
+    md5 = hashlib.md5(data).hexdigest()
+    w, h = image.width(), image.height()
+    (cover_dir / "web_cover.json").write_text(json.dumps(_web_cover_json(md5, len(data), w, h)), encoding="utf-8")
+    cover = {
+        "type": "web_cover", "cover_template": None, "cover_draft_id": "", "sub_type": "",
+        "web_cover_info": {
+            "materials": [{"id": str(uuid.uuid4()).upper(), "path": f"{PLACEHOLDER}/Resources/cover/Asset/{name}",
+                           "file_name": name, "md5": md5, "thumbnail_width": w, "thumbnail_height": h,
+                           "extra_info": ""}],
+            "web_cover_json_path": f"{PLACEHOLDER}/Resources/cover/web_cover.json",
+            "origin_image_path": f"{PLACEHOLDER}/Resources/cover/web_cover_origin_img.jpg",
+        },
+    }
+    content = json.loads((folder / "draft_content.json").read_text(encoding="utf-8"))
+    content["cover"] = cover
+    content["static_cover_image_path"] = f"{PLACEHOLDER}/draft_cover.jpg"
+    _write_contents(folder, content)
+
+
 def write_cover(folder: Path, source: str | Path, content: dict | None,
                 template: CoverTemplate | None = None, texts: dict[str, str] | None = None) -> Path:
-    """Ghi ảnh bìa vào project (đè ảnh bìa của project mẫu) và lưu bản PNG ở data/covers để đăng."""
+    """Vẽ ảnh bìa, cài vào project CapCut và lưu bản PNG ở data/covers để đăng."""
     image, _ = render_cover(source, canvas_size(content), template, texts)
-    target = Path(folder) / "draft_cover.jpg"
-    if not image.save(str(target), "JPG", 92):
-        raise OSError(f"Không ghi được {target}")
+    install_cover(Path(folder), image)
     COVERS_DIR.mkdir(parents=True, exist_ok=True)
     png = COVERS_DIR / f"{Path(folder).name}.png"
     image.save(str(png), "PNG")

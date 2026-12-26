@@ -529,6 +529,8 @@ def _keyframes(seg: dict, f: dict, group: list[_Sub], clock: _Clock, start_us: i
 def _animations(seg: dict, f: dict, index: dict, clock: _Clock, out_start: float, dur: int,
                 first: bool = True, last: bool = True) -> None:
     beats = {a["anim_id"]: a["end_beat"] - a["start_beat"] for a in f.get("animations", [])}
+    # hiệu ứng out bắt đầu cách cuối đoạn bao nhiêu nhịp trong khung gốc
+    leads = {a["anim_id"]: f["end_beat"] - a["start_beat"] for a in f.get("animations", []) if "end_beat" in f}
     period = clock.period_us(out_start)
     for ref in seg.get("extra_material_refs", []):
         category, mat = index.get(ref, ("", {}))
@@ -538,12 +540,21 @@ def _animations(seg: dict, f: dict, index: dict, clock: _Clock, out_start: float
             kind = a.get("type")
             length = beats.get(a.get("id"))
             adur = round(length * period) if length is not None else a.get("duration", 0)
-            adur = min(max(adur, 0), dur)
             if kind == "in":
+                adur = min(max(adur, 0), dur)
                 a["start"], a["duration"] = 0, adur if first else 0
             elif kind == "out":
-                adur = adur if last else 0
-                a["start"], a["duration"] = dur - adur, adur
+                if not last:
+                    a["start"], a["duration"] = dur, 0
+                    continue
+                # Giữ đúng chỗ bắt đầu như khung gốc, kể cả khi hiệu ứng dài quá cuối đoạn: có hiệu ứng
+                # (vd "Rõ dần mờ") ở đoạn cuối làm ảnh rõ lại, khung gốc chỉ cho chạy tới khoảng 75%.
+                lead = leads.get(a.get("id"))
+                visible = round(lead * period) if lead is not None else adur
+                visible = min(max(visible, 0), dur)
+                # luôn kéo quá cuối đoạn ít nhất 2 khung: hết hiệu ứng trước cuối đoạn thì CapCut hiện lại ảnh
+                a["start"] = dur - visible
+                a["duration"] = max(adur, visible + 2 * clock.frame_us)
             else:                                   # group / loop: phủ hết đoạn
                 a["start"], a["duration"] = 0, dur
 

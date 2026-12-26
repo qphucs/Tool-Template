@@ -129,6 +129,15 @@ def check_structure(formula: dict, original: dict, content: dict, layout, clock)
             want, got = _anims(last_orig, om), _anims(kept[-1], nm)
             lines.append("✓ ảnh cuối giữ animation kết như công thức" if want == got
                          else "⚠ animation kết của ảnh cuối khác công thức")
+        # hiệu ứng out kết thúc trước cuối đoạn → CapCut hiện lại ảnh ở khung cuối
+        short = [s for t in content["tracks"] for s in t["segments"]
+                 for ref in s.get("extra_material_refs", [])
+                 if nm.get(ref, ("", {}))[0] == "material_animations"
+                 for a in nm[ref][1].get("animations", [])
+                 if a.get("type") == "out" and a.get("duration", 0) > 0
+                 and a["start"] + a["duration"] < s["target_timerange"]["duration"]]
+        lines.append(f"⚠ {len(short)} hiệu ứng out kết thúc trước cuối đoạn (ảnh sẽ hiện lại ở khung cuối)"
+                     if short else "✓ hiệu ứng out chạy tới hết đoạn, không hiện lại ảnh")
 
     # 5. video phủ không bị chậm/nhanh quá
     speeds = [s.get("speed") or 1.0 for t in content["tracks"] for s in t["segments"]
