@@ -14,13 +14,16 @@ from PySide6.QtWidgets import (
 
 from ..ai.client import AIConfig
 from ..formula.learn import list_formulas
-from ..generate.build import generate
+from ..caption.writer import Caption, write_caption
+from ..generate.build import OUTPUTS_DIR, generate_with_caption
 from ..generate.compose import BeatPlan, default_plan, music_grid
 from ..generate.cover import canvas_size, render_cover, write_cover
+from ..generate.cover_design import DEFAULT_HASHTAGS, load_template
 from ..generate.describe import parse_description
 from ..generate.writer import capcut_running
 from ..media import AUDIO_EXT, IMAGE_EXT, VIDEO_EXT, extract_audio
 from .beat_editor import BeatEditorDialog
+from .cover_dialog import CoverDesignDialog
 from .common import Settings, error, run_in_background
 
 AUDIO_FILTER = ("Nhạc hoặc video (" + " ".join(f"*{e}" for e in sorted(AUDIO_EXT | VIDEO_EXT)) + ");;"
@@ -66,6 +69,16 @@ def _buttons(*buttons: QPushButton) -> QVBoxLayout:
         col.addWidget(b)
     col.addStretch()
     return col
+
+
+def _attach_cover(folder: Path, png: Path) -> None:
+    """Ghi đường dẫn ảnh bìa PNG vào hồ sơ đăng của project (data/outputs)."""
+    import json
+    record = OUTPUTS_DIR / f"{folder.name}.json"
+    if record.is_file():
+        data = json.loads(record.read_text(encoding="utf-8"))
+        data["cover_png"] = str(png)
+        record.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 class GenerateTab(QWidget):
@@ -138,8 +151,12 @@ class GenerateTab(QWidget):
         self.cover_path = QLineEdit(settings.get("cover_path"), readOnly=True,
                                     placeholderText="Chưa chọn ảnh")
         self.pick_cover = QPushButton("Chọn…")
-        self.cover_title = QLineEdit(settings.get("cover_title"),
-                                     placeholderText="Chữ trên ảnh bìa (để trống = không chèn chữ)")
+        self.cover_template = load_template()
+        self.title1 = QLineEdit(settings.get("cover_title1"), placeholderText="Tiêu đề dòng 1, vd: TÌNH CỜ")
+        self.title2 = QLineEdit(settings.get("cover_title2"), placeholderText="Tiêu đề dòng 2, vd: YÊU EM")
+        self.hashtags = QLineEdit(settings.get("post_hashtags", DEFAULT_HASHTAGS) or DEFAULT_HASHTAGS,
+                                  placeholderText="Hashtag khi đăng")
+        self.design_btn = QPushButton("Thiết kế ảnh bìa (vị trí, cỡ chữ, mẫu CapCut)…")
         self.cover_preview = QLabel("Xem trước ảnh bìa")
         self.cover_preview.setAlignment(Qt.AlignCenter)
         self.cover_preview.setFixedHeight(PREVIEW_H)
@@ -153,7 +170,10 @@ class GenerateTab(QWidget):
         row.addWidget(self.cover_path, 1)
         row.addWidget(self.pick_cover)
         cv.addLayout(row)
-        cv.addWidget(self.cover_title)
+        cv.addWidget(self.title1)
+        cv.addWidget(self.title2)
+        cv.addWidget(self.hashtags)
+        cv.addWidget(self.design_btn)
         cv.addWidget(self.cover_preview, 1)
 
         # ---------- tạo + 4. nhật ký ----------
@@ -198,7 +218,10 @@ class GenerateTab(QWidget):
         self.music_list.currentRowChanged.connect(lambda _r: self._update_beat_label())
         self.pick_cover.clicked.connect(self._pick_cover)
         self.cover_first.toggled.connect(lambda _on: self._update_cover())
-        self.cover_title.textChanged.connect(lambda _t: self._update_cover())
+        self.title1.textChanged.connect(lambda _t: self._update_cover())
+        self.title2.textChanged.connect(lambda _t: self._update_cover())
+        self.design_btn.clicked.connect(self._design_cover)
+        self._sync_title_inputs()
         self.reload_formulas()
 
     # ---------- trạng thái ----------
@@ -320,6 +343,42 @@ class GenerateTab(QWidget):
             self.cover_custom.setChecked(True)
             self._update_cover()
 
+    def _cover_texts(self) -> dict[str, str]:
+        texts = {"title1": self.title1.text().strip()}
+        if self.title2.isVisibleTo(self):
+            texts["title2"] = self.title2.text().strip()
+        return texts
+
+    def _post_title(self) -> str:
+        """Tiêu đề khi đăng = hai dòng chữ trên ảnh bìa."""
+        return " ".join(t for t in self._cover_texts().values() if t)
+
+    def _post_hashtags(self) -> list[str]:
+        tags = []
+        for word in self.hashtags.text().replace(",", " ").split():
+            tag = word if word.startswith("#") else f"#{word}"
+            if tag.lower() not in {t.lower() for t in tags}:
+                tags.append(tag)
+        if DEFAULT_HASHTAGS.lower() not in {t.lower() for t in tags}:
+            tags.insert(0, DEFAULT_HASHTAGS)
+        return tags
+
+    def _design_cover(self) -> None:
+        texts = {k: v for k, v in self._cover_texts().items() if v}   # ô trống: xem bằng chữ mẫu
+        dlg = CoverDesignDialog(self.cover_template, self._cover_source(), texts, self)
+        if dlg.exec():
+            self.cover_template = dlg.result_template()
+            self._sync_title_inputs()
+            self._update_cover()
+
+    def _sync_title_inputs(self) -> None:
+        """Chỉ hiện ô tiêu đề mà mẫu ảnh bìa có (mẫu "BÌA" chỉ có một dòng)."""
+        roles = {l.role for l in self.cover_template.layers}
+        self.title1.setVisible("title1" in roles or "title2" not in roles)
+        self.title2.setVisible("title2" in roles)
+        two = "title2" in roles
+        self.title1.setPlaceholderText("Tiêu đề dòng 1, vd: TÌNH CỜ" if two else "Tiêu đề trên ảnh bìa, vd: NHẠC CHÁY 🔥")
+
     def _update_cover(self) -> None:
         source = self._cover_source()
         if source is None:
@@ -330,7 +389,7 @@ class GenerateTab(QWidget):
         formula = self._formula()
         size = canvas_size({"canvas_config": formula.get("canvas")} if formula and formula.get("canvas") else None)
         try:
-            image = render_cover(source, size, self.cover_title.text())
+            image, _ = render_cover(source, size, self.cover_template, self._cover_texts())
         except Exception as e:  # ảnh hỏng, clip không đọc được…
             self.cover_preview.setPixmap(QPixmap())
             self.cover_preview.setText(f"Không tạo được ảnh bìa: {e}")
@@ -452,11 +511,16 @@ class GenerateTab(QWidget):
 
         description = self.edit_desc.text().strip()
         cover_source = self._cover_source()
-        cover_title = self.cover_title.text().strip()
+        cover_texts = self._cover_texts()
+        cover_template = self.cover_template
+        post_title = self._post_title()
+        hashtags = self._post_hashtags()
         self.settings.set("edit_description", self.edit_desc.text())
         self.settings.set("cover_mode", "custom" if self.cover_custom.isChecked() else "first")
         self.settings.set("cover_path", self.cover_path.text())
-        self.settings.set("cover_title", self.cover_title.text())
+        self.settings.set("cover_title1", self.title1.text())
+        self.settings.set("cover_title2", self.title2.text())
+        self.settings.set("post_hashtags", " ".join(hashtags))
         config = AIConfig.load(self.settings)
         stamp = datetime.now().strftime("%d%m %H%M")
         self._set_busy(True)
@@ -464,21 +528,31 @@ class GenerateTab(QWidget):
         lines: list[str] = []  # nhật ký phân tích miêu tả được ghi vào đây trước
         plan_for = self._plan_for(formula, description, config, lines)
 
+        def make_caption(info) -> Caption:
+            """Tiêu đề lấy từ chữ trên ảnh bìa; luôn có hashtag #vqpteam."""
+            if post_title:
+                return Caption(post_title, post_title, list(hashtags), "tiêu đề ảnh bìa")
+            caption = write_caption(info)
+            extra = [t for t in caption.hashtags if t.lower() not in {h.lower() for h in hashtags}]
+            return Caption(caption.title, caption.description, list(hashtags) + extra, caption.source, caption.note)
+
         def work():
             for music in musics:
                 label = Path(music).name if music else "nhạc của khung mẫu"
                 name = f"{formula['name']} - {Path(music).stem if music else 'ảnh mới'} {stamp}"
                 try:
-                    folder, result, caption = generate(formula, music, materials, name,
-                                                       beat_plan=plan_for(music), dynamic=True)
+                    folder, result, caption = generate_with_caption(formula, music, materials, name,
+                                                                    caption_factory=make_caption,
+                                                                    beat_plan=plan_for(music), dynamic=True)
                 except Exception as e:
                     lines.append(f"✗ {label}: {e}")
                     continue
                 cover = ""
                 if cover_source:
                     try:
-                        write_cover(folder, cover_source, result.content, cover_title)
-                        cover = f"\n   ảnh bìa: {Path(cover_source).name}" + (f" + chữ \"{cover_title}\"" if cover_title else "")
+                        png = write_cover(folder, cover_source, result.content, cover_template, cover_texts)
+                        _attach_cover(folder, png)
+                        cover = f"\n   ảnh bìa: {Path(cover_source).name} → {png.name}"
                     except Exception as e:
                         cover = f"\n   ⚠ không ghi được ảnh bìa: {e}"
                 extra = ""
