@@ -4,7 +4,7 @@ Local web application scaffold for the AI Video Studio product brief. It is a se
 
 ## Run locally
 
-To open the CapCut tool, double-click `Mo Tool.bat` in the workspace root (it starts this server on port 3100 automatically). To run only the web app, use PowerShell:
+To open the CapCut tool, double-click `Mo Tool.bat` in the workspace root (it starts this server on port 3210 automatically). To run only the web app, use PowerShell:
 
 ```powershell
 cd ai-video-studio

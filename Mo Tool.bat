@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 title Tool CapCut
 
-set "PORT=3100"
+set "PORT=3210"
 set "STUDIO=%~dp0ai-video-studio"
 set "STARTED_SERVER=0"
 

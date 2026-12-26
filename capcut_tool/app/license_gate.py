@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButt
 
 from .common import run_in_background
 
-LOCAL_LICENSE_ENDPOINT = "http://127.0.0.1:3100/api/license/validate"
+LOCAL_LICENSE_ENDPOINT = "http://127.0.0.1:3210/api/license/validate"
 
 
 def device_fingerprint() -> str:
