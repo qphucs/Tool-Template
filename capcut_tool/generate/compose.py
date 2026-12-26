@@ -28,11 +28,11 @@ import numpy as np
 
 from ..audio.beats import BeatGrid, detect_beats
 from ..capcut.drafts import US
-from .retime import _fix_overlaps, match_tempo
+from .retime import _fix_overlaps
 
 EPS = 1e-6
 DEFAULT_PERIOD = 4.0        # chu kỳ lặp mặc định: 4 beat (một ô nhịp)
-DENSITIES = (0.5, 1.0, 2.0)  # ½: gộp đôi beat, 1: giữ nguyên, 2: chia đôi beat
+DENSITIES = (1.0,)  # chỉ dùng đúng beat dò được (không gộp đôi / chia đôi)
 
 
 # ---------------------------------------------------------------- cấu trúc công thức
@@ -140,9 +140,8 @@ def apply_density(grid: BeatGrid, density: float) -> BeatGrid:
 
 
 def auto_density(grid: BeatGrid, formula_tempo: float) -> float:
-    """Mật độ beat giúp tempo nhạc mới gần tempo công thức nhất."""
-    best = match_tempo(grid, formula_tempo)
-    return min(DENSITIES, key=lambda d: abs(apply_density(grid, d).tempo - best.tempo))
+    """Luôn dùng đúng beat dò được (1×)."""
+    return 1.0
 
 
 @dataclass

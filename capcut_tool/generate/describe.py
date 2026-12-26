@@ -59,14 +59,6 @@ def parse_offline(text: str, formula: dict, grid: BeatGrid, plan: BeatPlan) -> t
     p = replace(plan, remove_effects=list(plan.remove_effects))
     N = r"(\d+(?:[.,]\d+)?)"
 
-    # mật độ beat trước, vì các chỉ số beat phía sau phụ thuộc vào nó
-    if re.search(r"nhip doi|chia doi beat|gap doi|\bx2\b|\b2x\b|beat day|nua nhip", t):
-        p = _rescale(p, 2.0)
-        notes.append("chia đôi beat (nhịp dày gấp đôi)")
-    elif re.search(r"gop (doi )?beat|beat thua|nhip thua|\b1/2\b", t):
-        p = _rescale(p, 0.5)
-        notes.append("gộp đôi beat (nhịp thưa)")
-    g = apply_density(grid, p.density)
 
     m = re.search(rf"bat dau\D{{0,12}}?beat\s*(?:thu\s*)?{N}", t)
     if m:
@@ -164,15 +156,6 @@ def _removed_effects(text: str, names: list[str]) -> list[str]:
     return out
 
 
-def _rescale(p: BeatPlan, density: float) -> BeatPlan:
-    if density == p.density:
-        return p
-    f = density / p.density
-    return replace(p, density=density, start_index=int(round(p.start_index * f)),
-                   transition_index=int(round(p.transition_index * f)),
-                   end_index=None if p.end_index is None else float(p.end_index) * f)
-
-
 def _shift_start(p: BeatPlan, new_start: int) -> BeatPlan:
     """Đổi beat bắt đầu nhưng giữ khoảng cách tới chuyển cảnh và độ dài."""
     d = new_start - p.start_index
@@ -186,7 +169,7 @@ Hãy chuyển miêu tả thành thông số. Chỉ điền các khóa người d
 Quy ước: "beat N" đếm từ đầu video, beat 1 là beat mở đầu video.
 Trả về đúng JSON:
 {"transition_beat": int|null, "start_seconds": number|null, "start_music_beat": int|null,
- "duration_seconds": number|null, "to_music_end": bool|null, "density": 0.5|1|2|null,
+ "duration_seconds": number|null, "to_music_end": bool|null,
  "remove_effects": [tên hiệu ứng lấy đúng trong danh sách] , "keep_all_effects": bool|null,
  "intro_unit_beats": number|null, "loop_period_beats": number|null, "tail_beats": number|null, "offset_ms": number|null,
  "note": "tóm tắt ngắn những gì đã hiểu"}"""
@@ -207,7 +190,7 @@ def parse_description(text: str, formula: dict, grid: BeatGrid, plan: BeatPlan,
         f"Hiệu ứng có trong khung mẫu: {', '.join(effect_names(formula)) or 'không có'}",
         f"Nhạc mới: tempo {g.tempo:.0f} BPM, {len(g.times)} beat, dài {g.times[-1]:.1f}s.",
         f"Hiện tại: chuyển cảnh ở beat {plan.transition_index - plan.start_index + 1}, "
-        f"mật độ {plan.density:g}, bỏ hiệu ứng {plan.remove_effects or 'không'}.",
+        f"bỏ hiệu ứng {plan.remove_effects or 'không'}.",
     ])
     try:
         data = chat_json(AI_SYSTEM, prompt, config=resolved)
@@ -223,9 +206,6 @@ def parse_description(text: str, formula: dict, grid: BeatGrid, plan: BeatPlan,
 
 def _apply_ai(data: dict, formula: dict, grid: BeatGrid, plan: BeatPlan) -> BeatPlan:
     p = replace(plan, remove_effects=list(plan.remove_effects))
-    dens = data.get("density")
-    if dens in (0.5, 1, 2, 1.0, 2.0):
-        p = _rescale(p, float(dens))
     g = apply_density(grid, p.density)
     if data.get("start_music_beat"):
         p = _shift_start(p, max(int(data["start_music_beat"]) - 1, 0))

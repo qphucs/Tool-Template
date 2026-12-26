@@ -9,7 +9,7 @@ import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QGroupBox,
+    QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QGroupBox,
     QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton,
     QScrollArea, QSlider, QSpinBox, QVBoxLayout, QWidget,
 )
@@ -207,9 +207,6 @@ class BeatEditorDialog(QDialog):
         self.zoom.setRange(15, 250)
         self.zoom.setValue(60)
 
-        self.density = QComboBox()
-        for text, value in (("½ — gộp đôi beat (thưa)", 0.5), ("1× — beat dò được", 1.0), ("2× — chia đôi beat (dày)", 2.0)):
-            self.density.addItem(text, value)
         self.offset = QSpinBox()
         self.offset.setRange(-500, 500)
         self.offset.setSuffix(" ms")
@@ -261,11 +258,9 @@ class BeatEditorDialog(QDialog):
         # bố cục
         controls = QFormLayout()
         row = QHBoxLayout()
-        row.addWidget(self.density)
-        row.addWidget(QLabel("Lệch beat:"))
         row.addWidget(self.offset)
         row.addStretch()
-        controls.addRow("Chia beat:", row)
+        controls.addRow("Lệch beat:", row)
         row = QHBoxLayout()
         row.addWidget(self.start)
         row.addWidget(QLabel("   Chuyển cảnh ở beat:"))
@@ -337,7 +332,6 @@ class BeatEditorDialog(QDialog):
             w.valueChanged.connect(self._controls_changed)
         self.end.valueChanged.connect(self._controls_changed)
         self.to_end.toggled.connect(self._controls_changed)
-        self.density.currentIndexChanged.connect(self._density_changed)
         for w in (self.st_transition, self.st_loop_start, self.st_loop_end, self.st_unit, self.loop_period):
             w.valueChanged.connect(self._controls_changed)
         self.effects.itemChanged.connect(lambda _i: self._controls_changed())
@@ -395,7 +389,7 @@ class BeatEditorDialog(QDialog):
         error(self, f"Không dò được beat của {self.music_path.name}: {message}")
 
     def _set_enabled(self, on: bool) -> None:
-        for w in (self.density, self.offset, self.start, self.transition, self.end, self.to_end,
+        for w in (self.offset, self.start, self.transition, self.end, self.to_end,
                   self.describe_btn, self.suggest_btn, self.ok_btn):
             w.setEnabled(on)
 
@@ -420,7 +414,6 @@ class BeatEditorDialog(QDialog):
         self._updating = True
         g = apply_density(self.raw_grid, plan.density)
         n = len(g.times)
-        self.density.setCurrentIndex(max(0, self.density.findData(plan.density)))
         self.offset.setValue(int(round(plan.offset_ms)))
         self.start.setRange(1, n)
         self.start.setValue(plan.start_index + 1)
@@ -472,20 +465,6 @@ class BeatEditorDialog(QDialog):
                                                    self.st_loop_end.value(), self.st_unit.value(),
                                                    self.structure.unit), self.formula)
         self.info.setText(summarize_structure(self.formula, self.structure))
-
-    def _density_changed(self) -> None:
-        if self._updating or self.raw_grid is None:
-            return
-        new = float(self.density.currentData())
-        old = self.plan.density
-        if new == old:
-            return
-        f = new / old
-        p = self._read_controls()
-        self.plan = replace(p, density=new, start_index=int(round(p.start_index * f)),
-                            transition_index=int(round(p.transition_index * f)),
-                            end_index=None if p.end_index is None else p.end_index * f)
-        self._load_plan(self.plan)
 
     def _set_transition_index(self, i: int) -> None:
         if i <= self.plan.start_index:

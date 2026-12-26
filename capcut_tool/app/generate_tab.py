@@ -264,8 +264,7 @@ class GenerateTab(QWidget):
         end = "hết nhạc" if plan.end_index is None else f"beat {plan.end_index - plan.start_index + 1:g}"
         removed = f", bỏ {', '.join(plan.remove_effects)}" if plan.remove_effects else ""
         self.beat_label.setText(f"{name}: bắt đầu beat {plan.start_index + 1}, chuyển cảnh ở beat "
-                                f"{plan.transition_index - plan.start_index + 1}, kết thúc {end}, "
-                                f"chia beat {plan.density:g}×{removed}.")
+                                f"{plan.transition_index - plan.start_index + 1}, kết thúc {end}{removed}.")
 
     def _open_beat_editor(self) -> None:
         f = self._formula()
