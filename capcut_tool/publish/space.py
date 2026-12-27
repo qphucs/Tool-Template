@@ -325,6 +325,10 @@ class SpaceUploader:
             raise PublishError(f"Không thấy project {self.job.draft_name} trong thư mục CapCut.")
         self.job.step("Mở CapCut, về màn hình chính…")
         hwnd = self.open_home()
+        # project đã đóng (đang ở màn hình chính): sửa ảnh bìa nếu bị ảnh cũ của khung mẫu đè
+        from ..generate.cover import repair_cover
+        if repair_cover(self.job.draft_folder):
+            self.job.log("✓ Đã sửa ảnh bìa của project (bị ảnh bìa cũ của khung mẫu đè) trước khi tải lên.")
         hx, hy = self.open_picker(hwnd)
         try:
             self.pick_project(hx, hy)

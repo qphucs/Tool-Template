@@ -107,6 +107,44 @@ def _web_cover_json(md5: str, size: int, width: int, height: int) -> dict:
             "packageType": 5, "draftUsedEverAsserts": [asset], "draftMeta": json.dumps(meta)}
 
 
+def _copy_draft_cover(folder: Path, image_file: Path) -> None:
+    """Ghi draft_cover.jpg ở gốc project VÀ trong từng Timelines/<id>/.
+
+    Mở project, CapCut chép các file của timeline đang dùng (Timelines/<id>/) ra gốc; nếu bản trong
+    Timelines vẫn là ảnh bìa cũ của khung mẫu thì ảnh bìa mới bị đè, Space/điện thoại nhận ảnh cũ.
+    """
+    targets = [folder / "draft_cover.jpg"]
+    timelines = folder / "Timelines"
+    if timelines.is_dir():
+        targets += [d / "draft_cover.jpg" for d in timelines.iterdir() if (d / "draft_content.json").exists()]
+    for target in targets:
+        shutil.copyfile(image_file, target)
+
+
+def repair_cover(folder: Path) -> bool:
+    """Sửa project đã có ảnh bìa (web_cover) nhưng draft_cover.jpg bị ảnh cũ đè. True nếu có sửa."""
+    folder = Path(folder)
+    try:
+        cover = json.loads((folder / "draft_content.json").read_text(encoding="utf-8")).get("cover") or {}
+    except (OSError, ValueError):
+        return False
+    materials = (cover.get("web_cover_info") or {}).get("materials") or [] if cover.get("type") == "web_cover" else []
+    if not materials:
+        return False
+    asset = folder / "Resources" / "cover" / "Asset" / materials[0].get("file_name", "")
+    if not asset.is_file():
+        return False
+    data = asset.read_bytes()
+    targets = [folder / "draft_cover.jpg"]
+    timelines = folder / "Timelines"
+    if timelines.is_dir():
+        targets += [d / "draft_cover.jpg" for d in timelines.iterdir() if (d / "draft_content.json").exists()]
+    if all(t.is_file() and t.read_bytes() == data for t in targets):
+        return False
+    _copy_draft_cover(folder, asset)
+    return True
+
+
 def install_cover(folder: Path, image: QImage) -> None:
     """Cài ảnh bìa vào project như khi tự chọn ảnh bìa trong CapCut, để mở/thoát project vẫn giữ.
 
@@ -122,7 +160,7 @@ def install_cover(folder: Path, image: QImage) -> None:
     if not image.save(str(asset), "JPG", 95):
         raise OSError(f"Không ghi được {asset}")
     shutil.copy2(asset, cover_dir / "web_cover_origin_img.jpg")
-    shutil.copy2(asset, folder / "draft_cover.jpg")
+    _copy_draft_cover(folder, asset)
     data = asset.read_bytes()
     md5 = hashlib.md5(data).hexdigest()
     w, h = image.width(), image.height()
