@@ -13,6 +13,7 @@ from ..capcut.drafts import DraftInfo, list_drafts
 from ..formula.autolearn import BatchLearnResult, learn_batch, select_drafts
 from ..formula.learn import learn, list_formulas, media_segments, save, set_slots
 from .ai_dialog import AIConfigDialog
+from .activity_log import LogPanel
 from .common import Settings, error, run_in_background
 
 SHORT_DRAFT_S = 30  # mẫu của bạn dưới 15 giây; để rộng ra một chút
@@ -106,8 +107,11 @@ class LearnTab(QWidget):
             w.setLayout(layout)
             splitter.addWidget(w)
         splitter.setSizes([620, 480])
+        self.log = LogPanel("Học mẫu")
+        self.log.setMaximumHeight(170)
         outer = QVBoxLayout(self)
-        outer.addWidget(splitter)
+        outer.addWidget(splitter, 1)
+        outer.addWidget(self.log)
 
         self.search.textChanged.connect(self._fill_drafts)
         self.only_short.toggled.connect(self._fill_drafts)
@@ -165,14 +169,18 @@ class LearnTab(QWidget):
         self.learn_btn.setEnabled(False)
         self.batch_btn.setEnabled(False)
         self.learn_btn.setText(f"Đang học {len(drafts)} project…")
+        self.log.start(f"Học công thức từ {len(drafts)} project")
 
         def work():
             results, failures = [], []
-            for d in drafts:
+            for i, d in enumerate(drafts, 1):
+                self.log.step(f"{i}/{len(drafts)} · {d.name}: đọc timeline, dò beat…")
                 try:
                     results.append(save(learn(d)).stem)
+                    self.log.ok(f"{d.name}: đã học xong")
                 except Exception as e:
                     failures.append(f"{d.name}: {e}")
+                    self.log.fail(f"{d.name}: {e}")
             return results, failures
 
         run_in_background(work, self._learn_done, self._learn_failed)
@@ -180,6 +188,8 @@ class LearnTab(QWidget):
     def _learn_done(self, result) -> None:
         learned, failures = result
         self._reset_learn_btn()
+        (self.log.warn if failures else self.log.ok)(
+            f"Học xong {len(learned)}/{len(learned) + len(failures)} project.")
         self.reload()
         self.formulas_changed.emit()
         if failures:
@@ -187,6 +197,7 @@ class LearnTab(QWidget):
 
     def _learn_failed(self, message: str) -> None:
         self._reset_learn_btn()
+        self.log.fail(message)
         error(self, message)
 
     def _reset_learn_btn(self) -> None:
@@ -243,6 +254,10 @@ class LearnTab(QWidget):
 
     def _batch_learn_done(self, result: BatchLearnResult) -> None:
         self._set_batch_busy(False)
+        self.log.ok(f"Tự học hàng loạt: đã học {len(result.learned)}/{result.selected} project"
+                    + (f", {len(result.failed)} lỗi" if result.failed else ""))
+        for line in result.failed:
+            self.log.fail(line)
         self.batch_status.setText(
             f"Đã học {len(result.learned)}/{result.selected} project"
             + (f", {len(result.failed)} lỗi." if result.failed else "."))
@@ -254,6 +269,7 @@ class LearnTab(QWidget):
 
     def _batch_failed(self, message: str) -> None:
         self._set_batch_busy(False)
+        self.log.fail(f"Tự học hàng loạt lỗi: {message}")
         self.batch_status.setText("Tự học hàng loạt lỗi.")
         error(self, message)
 
@@ -263,6 +279,7 @@ class LearnTab(QWidget):
             widget.setEnabled(not busy)
         if text:
             self.batch_status.setText(text)
+            self.log.start(text)
 
     def _configure_ai(self) -> None:
         dialog = AIConfigDialog(self.settings, self)
@@ -321,6 +338,7 @@ class LearnTab(QWidget):
             error(self, "Mẫu cần ít nhất một ô thay.")
             return
         set_slots(self.current, ids)
+        self.log.ok(f"Đã lưu {len(ids)} ô thay cho khung mẫu")
         row = self.formula_list.currentRow()
         self._reload_formulas()
         self.formula_list.setCurrentRow(row)

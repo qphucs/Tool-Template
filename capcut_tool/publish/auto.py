@@ -229,6 +229,8 @@ class PublishJob:
     stop_requested: Callable[[], bool] = lambda: False
     shots_dir: Path | None = None
     shots: list[Path] = field(default_factory=list)
+    step: Callable[[str], None] = print          # dòng "Đang làm: …" trên giao diện
+    draft_name: str = ""
 
 
 class Publisher:
@@ -303,23 +305,55 @@ class Publisher:
             self.job.log("Màn hình \"Post as template\" đang mở sẵn, dùng luôn.")
             _bring_front(existing[0])
             return existing
-        editors = [w for w in _capcut_windows() if w[2].width > 800]
-        if not editors:
-            raise PublishError("Chưa thấy cửa sổ CapCut. Hãy mở project trong CapCut trước.")
-        hwnd, _, rect = max(editors, key=lambda w: w[2].width * w[2].height)
-        _bring_front(hwnd)
-        area = _visible_part(window_rect(hwnd))
-        image = grab(area)
-        top = image[: max(80, image.shape[0] // 12)]
-        pos = _find_template(top, "post_button")
-        if pos is None:
-            self._shot(image, "khong_thay_nut_post")
-            raise PublishError("Không thấy nút \"Post\" trên CapCut. Hãy mở project (màn hình chỉnh sửa) rồi thử lại.")
+        hwnd, area, pos = self._wait_editor()
         self.job.log("Bấm nút Post trên CapCut…")
         click(area.left + pos[0], area.top + pos[1])
         found = self._wait(self._post_window, 40, "màn hình \"Post as template\"")
         _bring_front(found[0])
         return found
+
+    def _editor(self):
+        editors = [w for w in _capcut_windows() if w[2].width > 800 and w[1] != "Post as template"]
+        if not editors:
+            return None
+        hwnd = max(editors, key=lambda w: w[2].width * w[2].height)[0]
+        area = _visible_part(window_rect(hwnd))
+        image = grab(area)
+        pos = _find_template(image[: max(80, image.shape[0] // 12)], "post_button")
+        return (hwnd, area, pos, image)
+
+    def _wait_editor(self):
+        """Tìm màn hình chỉnh sửa project; CapCut chưa mở thì mở, chưa mở project thì chờ bạn mở."""
+        import os
+        found = self._editor()
+        if found is None:
+            from ..generate.writer import capcut_running
+            exe = Path(os.environ["LOCALAPPDATA"]) / "CapCut" / "Apps" / "CapCut.exe"
+            if not capcut_running() and exe.exists():
+                self.job.step("CapCut chưa mở — đang mở CapCut…")
+                os.startfile(exe)
+            found = self._wait(self._editor, 90, "cửa sổ CapCut")
+        _bring_front(found[0])
+        found = self._editor() or found
+        if found[2] is None:
+            name = self.job.draft_name or Path(self.job.draft_folder).name
+            self.job.log(f"⚠ Chưa thấy màn hình chỉnh sửa. Bạn mở project \"{name}\" trong CapCut giúp mình "
+                         "— tool chờ tối đa 3 phút rồi tự làm tiếp.")
+            self.job.step(f"Chờ bạn mở project \"{name}\" trong CapCut…")
+            try:
+                found = self._wait(lambda: (f := self._editor()) and f[2] is not None and f, 180,
+                                   "màn hình chỉnh sửa project")
+            except Stopped:
+                raise
+            except PublishError:
+                last = self._editor()
+                if last:
+                    self._shot(last[3], "khong_thay_nut_post")
+                raise PublishError("Không thấy nút \"Post\" trên CapCut. Hãy mở project (màn hình chỉnh sửa) rồi thử lại.")
+            time.sleep(2)        # chờ project tải xong
+            found = self._editor() or found
+            _bring_front(found[0])
+        return found[0], found[1], found[2]
 
     # 2. khóa lớp phủ
     def _rows(self, image: np.ndarray, rows: int) -> tuple[list[int], int, int]:
@@ -373,10 +407,10 @@ class Publisher:
         self.job.log(f"Timeline: {rows} hàng, {pps:.0f} px/giây.")
         rest = (area.left + x0, area.top + row_y[-1] + 120)  # chỗ trống để chuột không che
         locked, unsure = 0, []
-        for seg in segments:
-            if seg.main:
-                continue
+        overlays = [s for s in segments if not s.main]
+        for n, seg in enumerate(overlays, 1):
             self._check_stop()
+            self.job.step(f"Bước 2/5: khóa lớp phủ {n}/{len(overlays)}")
             left = x0 + seg.start * pps
             width = seg.duration * pps
             # bấm vào ổ khóa ở đầu đoạn (đoạn dài bấm giữa không ăn)
@@ -446,16 +480,22 @@ class Publisher:
     def run(self) -> bool:
         """True nếu đã bấm Post; False nếu người dùng không đồng ý (màn hình đăng để nguyên)."""
         segments, main_end, rows = timeline_segments(self.job.draft_folder)
+        self.job.step("Bước 1/5: mở màn hình đăng mẫu trên CapCut…")
         hwnd, rect = self.open_post_screen()
         timeline = None
         if self.job.lock_overlays:
+            self.job.step("Bước 2/5: khóa lớp phủ…")
             timeline = self.lock_overlays(hwnd, rect, segments, main_end, rows)
         else:
             self.job.log("Giữ nguyên lựa chọn đoạn thay của CapCut.")
+        self.job.step("Bước 3/5: sang hộp điền tên…")
         dialog_hwnd, dialog = self.go_next(hwnd)
+        self.job.step("Bước 4/5: điền tên, mô tả, hashtag…")
         form = self.fill(dialog)
+        self.job.step("Bước 5/5: chờ bạn xác nhận đăng…")
         if not self.job.confirm(form, timeline, self.job.name):
             self.job.log("Bạn chưa đồng ý đăng: màn hình đăng để nguyên để bạn xem/sửa.")
             return False
+        self.job.step("Bước 5/5: bấm Post, chờ CapCut đăng xong…")
         self.press_post(dialog_hwnd, dialog)
         return True

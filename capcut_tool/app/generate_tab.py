@@ -24,6 +24,7 @@ from ..generate.writer import capcut_running
 from ..media import AUDIO_EXT, IMAGE_EXT, VIDEO_EXT, extract_audio
 from .beat_editor import BeatEditorDialog
 from .cover_dialog import CoverDesignDialog
+from .activity_log import LogPanel
 from .common import Settings, error, run_in_background
 
 AUDIO_FILTER = ("Nhạc hoặc video (" + " ".join(f"*{e}" for e in sorted(AUDIO_EXT | VIDEO_EXT)) + ");;"
@@ -32,6 +33,18 @@ AUDIO_FILTER = ("Nhạc hoặc video (" + " ".join(f"*{e}" for e in sorted(AUDIO
 MEDIA_FILTER = "Ảnh/clip (" + " ".join(f"*{e}" for e in sorted(IMAGE_EXT | VIDEO_EXT)) + ")"
 THUMB = 44
 PREVIEW_H = 230
+
+
+class _LiveLines(list):
+    """Danh sách dòng kết quả; mỗi dòng thêm vào được ghi luôn ra nhật ký (gọi được từ luồng nền)."""
+
+    def __init__(self, log):
+        super().__init__()
+        self._log = log
+
+    def append(self, line: str) -> None:
+        super().append(line)
+        self._log.auto(line)
 
 
 def _thumb(path: str) -> QIcon:
@@ -180,9 +193,8 @@ class GenerateTab(QWidget):
         self.create_btn = QPushButton("Tạo mẫu trong CapCut")
         self.create_btn.setObjectName("primary")
         self.create_btn.setMinimumHeight(36)
-        self.log = QPlainTextEdit(readOnly=True)
-        log_box = QGroupBox("4. Nhật ký hoạt động")
-        QVBoxLayout(log_box).addWidget(self.log)
+        self.log = LogPanel("Tạo mẫu", "4. Nhật ký hoạt động")
+        log_box = self.log
 
         top = QHBoxLayout()
         top.addWidget(QLabel("Khung mẫu:"))
@@ -414,7 +426,7 @@ class GenerateTab(QWidget):
             return
         self.add_music.setEnabled(False)
         self.add_music.setText("Đang chuyển…")
-        self._write(f"Đang tách tiếng {len(videos)} video sang mp3…")
+        self.log.start(f"Tách tiếng {len(videos)} video sang mp3…")
 
         def work():
             done, lines = [], []
@@ -476,7 +488,7 @@ class GenerateTab(QWidget):
             self._update_cover()
 
     def _write(self, text: str) -> None:
-        self.log.appendPlainText(text)
+        self.log.auto(text)
 
     # ---------- chạy ----------
     def _ask_close_capcut(self) -> bool:
@@ -524,8 +536,8 @@ class GenerateTab(QWidget):
         self.settings.set("post_hashtags", " ".join(hashtags))
         config = AIConfig.load(self.settings)
         self._set_busy(True)
-        self._write(f"\n=== Tạo mẫu · khung {formula['name']} · {len(musics)} mẫu")
-        lines: list[str] = []  # nhật ký phân tích miêu tả được ghi vào đây trước
+        self.log.start(f"Tạo {len(musics)} mẫu từ khung {formula['name']} ({len(materials)} ảnh/clip)")
+        lines = _LiveLines(self.log)  # mỗi dòng thêm vào là hiện ngay trên nhật ký
         plan_for = self._plan_for(formula, description, config, lines)
 
         def make_caption(info) -> Caption:
@@ -537,9 +549,10 @@ class GenerateTab(QWidget):
             return Caption(caption.title, caption.description, list(hashtags) + extra, caption.source, caption.note)
 
         def work():
-            for music in musics:
+            for i, music in enumerate(musics, 1):
                 label = Path(music).name if music else "nhạc của khung mẫu"
                 name = time_name()  # tên theo ngày giờ tạo, vd 27/12 - 12:55
+                self.log.step(f"Mẫu {i}/{len(musics)} · {label}: bắt beat, thay ảnh/nhạc, ghi project…")
                 try:
                     folder, result, caption = generate_with_caption(formula, music, materials, name,
                                                                     caption_factory=make_caption,
@@ -549,6 +562,7 @@ class GenerateTab(QWidget):
                     continue
                 cover = ""
                 if cover_source:
+                    self.log.step(f"Mẫu {i}/{len(musics)}: làm ảnh bìa…")
                     try:
                         png = write_cover(folder, cover_source, result.content, cover_template, cover_texts)
                         _attach_cover(folder, png)
@@ -574,19 +588,17 @@ class GenerateTab(QWidget):
         run_in_background(work, self._done, self._failed)
 
     def _done(self, lines: list[str]) -> None:
-        for line in lines:
-            self._write(line)
         self._set_busy(False)
         created = sum(line.startswith("✓") for line in lines)
         if created:
             total = sum(line.startswith(("✓", "✗")) for line in lines)
-            self._write(f"Đã tạo {created}/{total} mẫu. Mở CapCut để xem; hồ sơ đăng nằm ở tab Đăng.")
+            self.log.ok(f"Đã tạo {created}/{total} mẫu. Mở CapCut để xem; hồ sơ đăng nằm ở tab Đăng.")
             self.drafts_created.emit()
         else:
-            self._write("Không tạo được mẫu nào, xem lỗi ở trên.")
+            self.log.fail("Không tạo được mẫu nào, xem lỗi ở trên.")
 
     def _failed(self, message: str) -> None:
-        self._write(f"✗ Lỗi: {message}")
+        self.log.fail(f"Lỗi: {message}")
         self._set_busy(False)
 
     def _set_busy(self, busy: bool) -> None:

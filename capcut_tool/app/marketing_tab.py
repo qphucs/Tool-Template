@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from .ai_dialog import AIConfigDialog
+from .activity_log import LogPanel
 from .common import Settings, run_in_background
 from .content_workflow import ContentWorkflowTab
 
@@ -111,6 +112,9 @@ class MarketingTab(QWidget):
         heading.setStyleSheet("font-size:18px;font-weight:700;padding:4px 0 8px;")
         root.addWidget(heading)
         root.addWidget(self.marketing_tabs, 1)
+        self.log = LogPanel("Marketing")
+        self.log.setMaximumHeight(150)
+        root.addWidget(self.log)
 
         self.choose_video.clicked.connect(self._choose_video)
         self.make_cover.clicked.connect(self._make_cover)
@@ -237,6 +241,22 @@ class MarketingTab(QWidget):
         self.video_open.clicked.connect(self._open_generated_video)
         return page
 
+    def _status(self, label, text: str) -> None:
+        """Đổi dòng trạng thái và ghi luôn vào nhật ký hoạt động."""
+        label.setText(text)
+        log = getattr(self, "log", None)
+        if log is None:
+            return
+        low = text.lower()
+        if "thất bại" in low or "lỗi" in low:
+            log.fail(text)
+        elif text.startswith("Đang"):
+            log.start(text)
+        elif text.startswith("Đã"):
+            log.ok(text)
+        else:
+            log.info(text)
+
     def _fill_image_models(self, *_args) -> None:
         provider = str(self.image_provider.currentData() or "openai")
         options = {
@@ -314,7 +334,7 @@ class MarketingTab(QWidget):
         self.settings.set("marketing_image_model", model)
         self.settings.set("comfyui_url", self.comfyui_url.text().strip().rstrip("/"))
         self.image_generate.setEnabled(False)
-        self.image_status.setText("Đang tạo ảnh từ prompt…")
+        self._status(self.image_status, "Đang tạo ảnh từ prompt…")
         full_prompt = f"{prompt}\nTỷ lệ khung hình mục tiêu {ratio}. Thiết kế quảng cáo mạng xã hội, chủ thể rõ, bố cục gọn, chừa vùng an toàn cho chữ."
         if provider == "openai":
             task = lambda: self._request_openai_image(api_key, model, full_prompt, size, ratio)
@@ -436,11 +456,11 @@ class MarketingTab(QWidget):
             return
         self.image_preview.setPixmap(pixmap.scaled(self.image_preview.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
         self.image_save.setEnabled(True)
-        self.image_status.setText("Đã tạo ảnh. Dùng Lưu ảnh PNG để chọn nơi lưu file.")
+        self._status(self.image_status, "Đã tạo ảnh. Dùng Lưu ảnh PNG để chọn nơi lưu file.")
 
     def _image_failed(self, message: str) -> None:
         self.image_generate.setEnabled(True)
-        self.image_status.setText(f"Tạo ảnh thất bại: {message}")
+        self._status(self.image_status, f"Tạo ảnh thất bại: {message}")
 
     def _save_generated_image(self) -> None:
         image_bytes = getattr(self, "_generated_image", b"")
@@ -449,7 +469,7 @@ class MarketingTab(QWidget):
         path, _ = QFileDialog.getSaveFileName(self, "Lưu ảnh quảng cáo", "anh_quang_cao.png", "PNG (*.png)")
         if path:
             Path(path).write_bytes(image_bytes)
-            self.image_status.setText(f"Đã lưu ảnh: {path}")
+            self._status(self.image_status, f"Đã lưu ảnh: {path}")
 
     def _generate_video(self) -> None:
         prompt = self.video_prompt.toPlainText().strip()
@@ -477,7 +497,7 @@ class MarketingTab(QWidget):
         model = str(self.video_model.currentData())
         output = Path(__file__).resolve().parents[2] / "data" / "marketing" / f"video_{datetime.now():%Y%m%d_%H%M%S}.mp4"
         self.video_generate.setEnabled(False)
-        self.video_status.setText("Đang gửi prompt tới Veo… Quá trình có thể mất vài phút.")
+        self._status(self.video_status, "Đang gửi prompt tới Veo… Quá trình có thể mất vài phút.")
         run_in_background(lambda: self._request_veo_video(project, location, model, prompt, aspect, duration, output), self._video_done, self._video_failed)
 
     @staticmethod
@@ -515,11 +535,11 @@ class MarketingTab(QWidget):
         self.video_generate.setEnabled(True)
         self.video_result_path = path
         self.video_open.setEnabled(True)
-        self.video_status.setText(f"Đã tạo video. Tệp được lưu tại: {path}")
+        self._status(self.video_status, f"Đã tạo video. Tệp được lưu tại: {path}")
 
     def _video_failed(self, message: str) -> None:
         self.video_generate.setEnabled(True)
-        self.video_status.setText(f"Tạo video thất bại: {message}")
+        self._status(self.video_status, f"Tạo video thất bại: {message}")
 
     def _open_generated_video(self) -> None:
         if self.video_result_path and self.video_result_path.exists():
