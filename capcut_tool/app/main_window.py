@@ -1,4 +1,4 @@
-"""Cửa sổ chính của app: các tab Học mẫu, Tạo mẫu, Đăng, Marketing."""
+"""Cửa sổ chính của app: các tab Học mẫu, Tạo mẫu, Đăng."""
 from __future__ import annotations
 
 import sys
@@ -8,7 +8,6 @@ from PySide6.QtWidgets import QApplication, QMainWindow, QTabWidget
 from .common import Settings
 from .generate_tab import GenerateTab
 from .learn_tab import LearnTab
-from .marketing_tab import MarketingTab
 from .publish_tab import PublishTab
 
 STYLE = """
@@ -45,14 +44,11 @@ class MainWindow(QMainWindow):
         self.learn_tab = LearnTab(settings)
         self.generate_tab = GenerateTab(settings)
         self.publish_tab = PublishTab()
-        self.marketing_tab = MarketingTab(settings)
 
         tabs = QTabWidget()
         tabs.addTab(self.learn_tab, "1. Học mẫu")
         tabs.addTab(self.generate_tab, "2. Tạo mẫu")
         tabs.addTab(self.publish_tab, "3. Đăng")
-        tabs.addTab(self.marketing_tab, "4. Marketing FB / TikTok")
-        tabs.setCurrentWidget(self.marketing_tab)
         self.setCentralWidget(tabs)
 
         self.learn_tab.formulas_changed.connect(self.generate_tab.reload_formulas)
