@@ -8,6 +8,7 @@ import time
 import uuid
 from pathlib import Path
 
+import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPainter
 
@@ -50,6 +51,66 @@ def _load(source: Path) -> QImage:
     return image
 
 
+def _to_array(image: QImage) -> np.ndarray:
+    """QImage -> mảng RGB (h, w, 3)."""
+    image = image.convertToFormat(QImage.Format.Format_RGB888)
+    w, h, line = image.width(), image.height(), image.bytesPerLine()
+    buf = np.frombuffer(image.constBits(), np.uint8, count=line * h).reshape(h, line)
+    return buf[:, : w * 3].reshape(h, w, 3).copy()
+
+
+def _to_qimage(rgb: np.ndarray) -> QImage:
+    rgb = np.ascontiguousarray(rgb)
+    h, w = rgb.shape[:2]
+    return QImage(rgb.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
+
+
+SHARP_TARGET = 900.0   # độ nét (phương sai Laplacian) của một ảnh bìa rõ, 1080×1920
+
+
+def fit_sharp(src: QImage, width: int, height: int) -> QImage:
+    """Cắt ảnh vừa khung (lấp đầy, căn giữa) rồi làm nét cho ảnh bìa.
+
+    Ảnh bìa bị CapCut nén lại khi đăng, nên ảnh nguồn nhỏ (vd 810×1440 phải phóng lên) hoặc hơi
+    mờ sẽ trông nhoè trên điện thoại. Ở đây phóng bằng Lanczos, làm nét theo mức mờ đo được và
+    tăng nhẹ tương phản cục bộ; ảnh đã nét thì gần như giữ nguyên."""
+    import cv2
+
+    rgb = _to_array(src)
+    sh, sw = rgb.shape[:2]
+    scale = max(width / sw, height / sh)
+    nw, nh = max(width, round(sw * scale)), max(height, round(sh * scale))
+    interp = cv2.INTER_LANCZOS4 if scale > 1 else cv2.INTER_AREA
+    big = cv2.resize(rgb, (nw, nh), interpolation=interp)
+    x0, y0 = (nw - width) // 2, (nh - height) // 2
+    out = big[y0:y0 + height, x0:x0 + width]
+
+    gray = cv2.cvtColor(out, cv2.COLOR_RGB2GRAY)
+    sharp = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    lack = min(max((SHARP_TARGET - sharp) / SHARP_TARGET, 0.0), 1.0)   # 0 = đã nét, 1 = rất mờ
+    if scale > 1.05:
+        lack = max(lack, 0.35)
+    if lack > 0.02:
+        # tương phản cục bộ trên kênh sáng (giữ màu), rồi làm nét hai lớp: chi tiết mịn + đường viền
+        lab = cv2.cvtColor(out, cv2.COLOR_RGB2LAB)
+        clahe = cv2.createCLAHE(clipLimit=1.2 + 1.0 * lack, tileGridSize=(8, 8))
+        lab[:, :, 0] = clahe.apply(lab[:, :, 0])
+        out = cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)
+        f = out.astype(np.float32)
+        fine = f - cv2.GaussianBlur(f, (0, 0), 1.0)
+        edge = f - cv2.GaussianBlur(f, (0, 0), 2.2 * max(scale, 1.0))
+        f = f + fine * (0.6 + 0.9 * lack) + edge * (0.25 + 0.5 * lack)
+        out = np.clip(f, 0, 255).astype(np.uint8)
+    return _to_qimage(out)
+
+
+def save_jpeg(image: QImage, path: Path, quality: int = 95) -> None:
+    """Lưu JPG không giảm mẫu màu (4:4:4) để chữ và viền không bị nhoè màu."""
+    from PIL import Image
+
+    Image.fromarray(_to_array(image)).save(str(path), "JPEG", quality=quality, subsampling=0, optimize=True)
+
+
 def render_cover(source: str | Path, size: tuple[int, int], template: CoverTemplate | None = None,
                  texts: dict[str, str] | None = None) -> tuple[QImage, list]:
     """Cắt ảnh nguồn vừa khung (lấp đầy, căn giữa) rồi vẽ các lớp chữ của mẫu ảnh bìa.
@@ -57,10 +118,7 @@ def render_cover(source: str | Path, size: tuple[int, int], template: CoverTempl
     Trả về (ảnh, khung bao từng lớp chữ)."""
     width, height = size
     src = _load(Path(source))
-    scaled = src.scaled(width, height, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                        Qt.TransformationMode.SmoothTransformation)
-    image = scaled.copy((scaled.width() - width) // 2, (scaled.height() - height) // 2, width, height)
-    image = image.convertToFormat(QImage.Format.Format_RGB32)
+    image = fit_sharp(src, width, height).convertToFormat(QImage.Format.Format_RGB32)
     boxes: list = []
     if template is not None:
         painter = QPainter(image)
@@ -157,8 +215,7 @@ def install_cover(folder: Path, image: QImage) -> None:
     (cover_dir / "Asset").mkdir(parents=True, exist_ok=True)
     name = f"{uuid.uuid4()}.jpg"
     asset = cover_dir / "Asset" / name
-    if not image.save(str(asset), "JPG", 95):
-        raise OSError(f"Không ghi được {asset}")
+    save_jpeg(image, asset)
     shutil.copy2(asset, cover_dir / "web_cover_origin_img.jpg")
     _copy_draft_cover(folder, asset)
     data = asset.read_bytes()
