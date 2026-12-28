@@ -17,7 +17,7 @@ from ..caption.writer import Caption, write_caption
 from ..generate.build import OUTPUTS_DIR, generate_with_caption
 from ..generate.writer import time_name
 from ..generate.compose import BeatPlan, default_plan, default_structure, music_grid, plan_transitions
-from ..generate.cover import canvas_size, render_cover, write_cover
+from ..generate.cover import canvas_size, cover_warning, render_cover, write_cover
 from ..generate.cover_design import DEFAULT_HASHTAGS, load_template
 from ..generate.describe import parse_description
 from ..generate.writer import capcut_running
@@ -156,7 +156,7 @@ class GenerateTab(QWidget):
         mv.addWidget(self.beat_label)
 
         # ---------- 3. ảnh bìa ----------
-        self.cover_first = QRadioButton("Ảnh đầu tiên trong danh sách")
+        self.cover_first = QRadioButton("Ảnh đầu tiên trong danh sách (ưu tiên ảnh, không lấy clip)")
         self.cover_custom = QRadioButton("Ảnh khác:")
         cover_group = QButtonGroup(self)
         cover_group.addButton(self.cover_first)
@@ -188,6 +188,11 @@ class GenerateTab(QWidget):
         cv.addWidget(self.hashtags)
         cv.addWidget(self.design_btn)
         cv.addWidget(self.cover_preview, 1)
+        self.cover_warn = QLabel()
+        self.cover_warn.setWordWrap(True)
+        self.cover_warn.setStyleSheet("color:#e0a040;")
+        self.cover_warn.hide()
+        cv.addWidget(self.cover_warn)
 
         # ---------- tạo + 4. nhật ký ----------
         self.create_btn = QPushButton("Tạo mẫu trong CapCut")
@@ -347,7 +352,9 @@ class GenerateTab(QWidget):
             path = self.cover_path.text().strip()
             return path if path and Path(path).is_file() else None
         photos = _paths(self.photo_list)
-        return photos[0] if photos else None
+        stills = [p for p in photos if Path(p).suffix.lower() not in VIDEO_EXT]
+        # khung cắt từ clip tải về thường nhỏ và vỡ nén → bìa mờ; có ảnh thì lấy ảnh
+        return (stills or photos or [None])[0]
 
     def _pick_cover(self) -> None:
         start = self.cover_path.text() or self.settings.get("photo_dir")
@@ -395,6 +402,9 @@ class GenerateTab(QWidget):
 
     def _update_cover(self) -> None:
         source = self._cover_source()
+        warn = cover_warning(source, canvas_size(None)) if source else None
+        self.cover_warn.setText(f"⚠ {warn}" if warn else "")
+        self.cover_warn.setVisible(bool(warn))
         if source is None:
             self.cover_preview.setPixmap(QPixmap())
             self.cover_preview.setText("Chưa có ảnh bìa — thêm ảnh/clip hoặc chọn ảnh khác.\n"
@@ -569,6 +579,9 @@ class GenerateTab(QWidget):
                         png = write_cover(folder, cover_source, result.content, cover_template, cover_texts)
                         _attach_cover(folder, png)
                         cover = f"\n   ảnh bìa: {Path(cover_source).name} → {png.name}"
+                        warn = cover_warning(cover_source, canvas_size(result.content))
+                        if warn:
+                            cover += f"\n   ⚠ {warn}"
                     except Exception as e:
                         cover = f"\n   ⚠ không ghi được ảnh bìa: {e}"
                 extra = ""

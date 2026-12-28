@@ -29,26 +29,76 @@ def canvas_size(content: dict | None) -> tuple[int, int]:
     return max(1, round(w * scale)), max(1, round(h * scale))
 
 
-def _load(source: Path) -> QImage:
-    if source.suffix.lower() in VIDEO_EXT:
-        import cv2
+def _video_frame(source: Path):
+    """Khung nét nhất trong ~4 giây đầu clip, đã khử bớt nhiễu nén (để làm nét không vỡ khối)."""
+    import cv2
 
-        cap = cv2.VideoCapture(str(source))
-        cap.set(cv2.CAP_PROP_POS_MSEC, 500)
+    cap = cv2.VideoCapture(str(source))
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    dur = (cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0) / fps * 1000
+    stop = min(dur - 100, 4000) if dur > 600 else 0
+    best, best_score = None, -1.0
+    for t in ([300 + (stop - 300) * k / 11 for k in range(12)] if stop > 300 else [0]):
+        cap.set(cv2.CAP_PROP_POS_MSEC, t)
         ok, frame = cap.read()
         if not ok:
-            cap.set(cv2.CAP_PROP_POS_MSEC, 0)
-            ok, frame = cap.read()
-        cap.release()
+            continue
+        score = float(cv2.Laplacian(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var())
+        if score > best_score:
+            best, best_score = frame, score
+    if best is None:
+        cap.set(cv2.CAP_PROP_POS_MSEC, 0)
+        ok, best = cap.read()
         if not ok:
-            raise ValueError(f"Không đọc được khung hình từ {source.name}")
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            best = None
+    cap.release()
+    if best is None:
+        raise ValueError(f"Không đọc được khung hình từ {source.name}")
+    best = cv2.fastNlMeansDenoisingColored(best, None, 3, 3, 7, 21)
+    return cv2.cvtColor(best, cv2.COLOR_BGR2RGB)
+
+
+def _load(source: Path) -> QImage:
+    if source.suffix.lower() in VIDEO_EXT:
+        rgb = np.ascontiguousarray(_video_frame(source))
         return QImage(rgb.data, rgb.shape[1], rgb.shape[0], int(rgb.strides[0]),
                       QImage.Format.Format_RGB888).copy()
     image = QImage(str(source))
     if image.isNull():
         raise ValueError(f"Không mở được ảnh {source.name}")
     return image
+
+
+def source_size(source: str | Path) -> tuple[int, int] | None:
+    """(rộng, cao) của ảnh hoặc clip, không giải mã cả ảnh."""
+    source = Path(source)
+    if source.suffix.lower() in VIDEO_EXT:
+        import cv2
+
+        cap = cv2.VideoCapture(str(source))
+        w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        cap.release()
+        return (w, h) if w and h else None
+    from PySide6.QtGui import QImageReader
+
+    size = QImageReader(str(source)).size()
+    return (size.width(), size.height()) if size.isValid() else None
+
+
+def cover_warning(source: str | Path, size: tuple[int, int]) -> str | None:
+    """Báo khi ảnh nguồn quá nhỏ so với khung bìa: phải phóng nhiều thì bìa sẽ mờ dù làm nét."""
+    dims = source_size(source)
+    if not dims:
+        return None
+    sw, sh = dims
+    width, height = size
+    scale = max(width / sw, height / sh)
+    if scale <= 1.4:
+        return None
+    crop_w, crop_h = round(width / scale), round(height / scale)
+    kind = "clip" if Path(source).suffix.lower() in VIDEO_EXT else "ảnh"
+    return (f"{kind} bìa chỉ {sw}×{sh} (phần dùng được {crop_w}×{crop_h}), phải phóng ×{scale:.1f} "
+            f"lên {width}×{height} nên bìa sẽ mờ. Nên chọn ảnh gốc từ {width}×{height} trở lên.")
 
 
 def _to_array(image: QImage) -> np.ndarray:
