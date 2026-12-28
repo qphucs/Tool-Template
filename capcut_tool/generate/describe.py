@@ -77,12 +77,14 @@ def parse_offline(text: str, formula: dict, grid: BeatGrid, plan: BeatPlan) -> t
     if m:
         n = int(_num(m.group(1)))
         p.transition_index = p.start_index + max(n - 1, 1)
+        p.transitions = []
         notes.append(f"chuyển cảnh ở beat {n}")
     else:
         m = re.search(rf"chuyen canh\D{{0,12}}?sau\s*{N}\s*(?:beat|nhip|phach)", t)
         if m:
             n = int(_num(m.group(1)))
             p.transition_index = p.start_index + max(n, 1)
+            p.transitions = []
             notes.append(f"chuyển cảnh sau {n} beat")
         else:
             m = re.search(rf"chuyen canh\D{{0,15}}?(?:giay\s*(?:thu\s*)?{N}|{N}\s*(?:s|giay))", t)
@@ -90,6 +92,7 @@ def parse_offline(text: str, formula: dict, grid: BeatGrid, plan: BeatPlan) -> t
                 sec = _num(next(x for x in m.groups() if x))
                 start_s = g.to_time(p.start_index)
                 p.transition_index = max(int(round(g.to_beat(start_s + sec))), p.start_index + 1)
+                p.transitions = []
                 notes.append(f"chuyển cảnh ở giây {sec:g} của video")
 
     if re.search(r"het nhac|toan bo nhac|ca bai|full nhac", t):
@@ -160,11 +163,12 @@ def _shift_start(p: BeatPlan, new_start: int) -> BeatPlan:
     """Đổi beat bắt đầu nhưng giữ khoảng cách tới chuyển cảnh và độ dài."""
     d = new_start - p.start_index
     return replace(p, start_index=new_start, transition_index=p.transition_index + d,
+                   transitions=[t + d for t in p.transitions],
                    end_index=None if p.end_index is None else float(p.end_index) + d)
 
 
 AI_SYSTEM = """Bạn là trợ lý dựng video CapCut. Người dùng miêu tả bằng tiếng Việt cách muốn
-ghép một khung mẫu lên nhạc mới: ảnh 1 -> chuyển cảnh -> ảnh 2 (bùng -> giữa lặp theo nhịp -> kết giữ nguyên).
+ghép một khung mẫu lên nhạc mới: mỗi ảnh gồm đầu (giữ nguyên) -> giữa (các vòng lặp theo nhịp) -> kết (giữ nguyên); "chuyển cảnh" là chuyển từ ảnh 1 sang ảnh 2.
 Hãy chuyển miêu tả thành thông số. Chỉ điền các khóa người dùng thật sự nhắc tới, còn lại để null.
 Quy ước: "beat N" đếm từ đầu video, beat 1 là beat mở đầu video.
 Trả về đúng JSON:
@@ -213,6 +217,7 @@ def _apply_ai(data: dict, formula: dict, grid: BeatGrid, plan: BeatPlan) -> Beat
         p = _shift_start(p, max(int(round(g.to_beat(float(data["start_seconds"])))), 0))
     if data.get("transition_beat"):
         p.transition_index = p.start_index + max(int(data["transition_beat"]) - 1, 1)
+        p.transitions = []
     if data.get("to_music_end"):
         p.end_index = None
     elif data.get("duration_seconds"):

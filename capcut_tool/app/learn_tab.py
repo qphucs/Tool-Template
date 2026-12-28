@@ -12,8 +12,10 @@ from ..ai.client import AIConfig, status
 from ..capcut.drafts import DraftInfo, list_drafts
 from ..formula.autolearn import BatchLearnResult, learn_batch, select_drafts
 from ..formula.learn import learn, list_formulas, media_segments, save, set_slots
+from ..generate.compose import default_structure, describe_structure, detect_structure
 from .ai_dialog import AIConfigDialog
 from .activity_log import LogPanel
+from .structure_editor import StructureBar, StructureTable
 from .common import Settings, error, run_in_background
 
 SHORT_DRAFT_S = 30  # mẫu của bạn dưới 15 giây; để rộng ra một chút
@@ -89,6 +91,12 @@ class LearnTab(QWidget):
         self.slot_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
         self.formula_info = QLabel(wordWrap=True)
         self.save_slots_btn = QPushButton("Lưu ô thay")
+        self.st_bar = StructureBar()
+        self.st_table = StructureTable()
+        self.st_table.setMaximumHeight(130)
+        self.st_auto_btn = QPushButton("Tự đoán lại")
+        self.st_save_btn = QPushButton("Lưu cách chia")
+        self.st_save_btn.setEnabled(False)
 
         right = QVBoxLayout()
         right.addWidget(QLabel("<b>2. Công thức đã học</b>"))
@@ -99,6 +107,17 @@ class LearnTab(QWidget):
         row = QHBoxLayout()
         row.addStretch()
         row.addWidget(self.save_slots_btn)
+        right.addLayout(row)
+        right.addWidget(QLabel("<b>3. Đầu – Giữa – Kết từng ảnh</b> (beat nhạc gốc) — "
+                               "<span style='color:#46be6e'>■ đầu</span> giữ nguyên · "
+                               "<span style='color:#dc4646'>■ giữa</span> lặp đều theo vòng, nhạc dài lặp thêm, "
+                               "nhạc ngắn bớt đi · <span style='color:#4678e6'>■ kết</span> giữ nguyên"))
+        right.addWidget(self.st_bar)
+        right.addWidget(self.st_table)
+        row = QHBoxLayout()
+        row.addStretch()
+        row.addWidget(self.st_auto_btn)
+        row.addWidget(self.st_save_btn)
         right.addLayout(row)
 
         splitter = QSplitter()
@@ -121,6 +140,9 @@ class LearnTab(QWidget):
         self.ai_btn.clicked.connect(self._configure_ai)
         self.formula_list.currentRowChanged.connect(self._show_formula)
         self.save_slots_btn.clicked.connect(self._save_slots)
+        self.st_table.changed.connect(self._structure_edited)
+        self.st_auto_btn.clicked.connect(self._structure_auto)
+        self.st_save_btn.clicked.connect(self._structure_save)
         self.reload()
 
     # ---------- project ----------
@@ -176,8 +198,9 @@ class LearnTab(QWidget):
             for i, d in enumerate(drafts, 1):
                 self.log.step(f"{i}/{len(drafts)} · {d.name}: đọc timeline, dò beat…")
                 try:
-                    results.append(save(learn(d)).stem)
-                    self.log.ok(f"{d.name}: đã học xong")
+                    formula = learn(d)
+                    results.append(save(formula).stem)
+                    self.log.ok(f"{d.name}: đã học xong — " + " | ".join(describe_structure(default_structure(formula))))
                 except Exception as e:
                     failures.append(f"{d.name}: {e}")
                     self.log.fail(f"{d.name}: {e}")
@@ -328,6 +351,35 @@ class LearnTab(QWidget):
             self.slot_table.setItem(r, 3, QTableWidgetItem(s["name"]))
         self.slot_table.resizeColumnsToContents()
         self.slot_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
+        self._show_structure(default_structure(f))
+        self.st_save_btn.setEnabled(False)
+
+    # ---------- đầu – giữa – kết ----------
+    def _show_structure(self, st) -> None:
+        self.st_table.set_structure(st)
+        self.st_bar.set_structure(st)
+
+    def _structure_edited(self) -> None:
+        self.st_bar.set_structure(self.st_table.structure())
+        self.st_save_btn.setEnabled(True)
+
+    def _structure_auto(self) -> None:
+        if self.current is None:
+            return
+        st = detect_structure(self.current)
+        self._show_structure(st)
+        self.st_save_btn.setEnabled(True)
+        self.log.info("Tự đoán lại Đầu – Giữa – Kết: " + " | ".join(describe_structure(st)))
+
+    def _structure_save(self) -> None:
+        if self.current is None:
+            return
+        st = self.st_table.structure()
+        self.current["structure"] = st.to_dict()
+        save(self.current)
+        self.st_save_btn.setEnabled(False)
+        self.log.ok(f"Đã lưu cách chia của khung {self.current['name']}: " + " | ".join(describe_structure(st)))
+        self.formulas_changed.emit()
 
     def _save_slots(self) -> None:
         if self.current is None:

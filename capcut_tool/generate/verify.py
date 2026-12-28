@@ -3,7 +3,7 @@
 Hai mức kiểm tra:
 
 - ``check_structure``: chạy ngay sau khi ghép, so timeline đầu ra với project gốc (không cần
-  CapCut): phần ĐẦU/BÙNG/KẾT có đúng vị trí, độ dài và animation như công thức không; có thêm
+  CapCut): phần ĐẦU/KẾT từng ảnh có đúng vị trí, độ dài và animation như công thức không; có thêm
   track/lớp phủ lạ không; ảnh có bị tách đoạn không; video phủ có bị chậm/nhanh quá không.
 - ``compare_videos``: khi đã xuất video từ CapCut, so video đầu ra với video khung gốc theo
   beat (độ sáng và độ chuyển động ở đoạn mở đầu và đoạn kết), báo chỗ khác nhau.
@@ -76,7 +76,7 @@ def check_structure(formula: dict, original: dict, content: dict, layout, clock)
     lines.append("✓ mỗi ảnh là một đoạn liền, ảnh cuối chạy tới hết video" if ok
                  else "⚠ ảnh bị hở/thiếu đoạn hoặc không chạy tới hết video")
 
-    # 3. phần giữ nguyên (bùng, kết) khớp vị trí, độ dài, animation với công thức
+    # 3. phần giữ nguyên (đầu, kết) khớp vị trí, độ dài, animation với công thức
     orig_by_id = {s["id"]: (ti, s) for ti, t in enumerate(original["tracks"]) for s in t["segments"]}
     new_index: dict[tuple[int, str], list[dict]] = {}
     for ti, t in enumerate(content["tracks"]):
@@ -85,7 +85,7 @@ def check_structure(formula: dict, original: dict, content: dict, layout, clock)
     report: dict[str, list[int]] = {}
     misses: dict[str, list[str]] = {}
     for piece in layout.pieces:
-        if not any(w in piece.part for w in ("kết", "bùng")):
+        if not any(piece.part.startswith(w) for w in ("kết", "đầu")):
             continue
         total = report.setdefault(piece.part, [0, 0])
         for f in formula["segments"]:
@@ -121,6 +121,18 @@ def check_structure(formula: dict, original: dict, content: dict, layout, clock)
         if good != total:
             line += " — lệch: " + ", ".join(misses.get(part, [])[:5])
         lines.append(line)
+
+    # 3b. GIỮA từng ảnh: các vòng đủ, liền nhau; phần dư chỉ ở cuối GIỮA
+    for sec in getattr(layout, "sections", []):
+        if sec.mid_out <= 1e-6 or not sec.part.cycle:
+            continue
+        n, rem = sec.rounds()
+        u = sec.part.unit
+        if rem:
+            lines.append(f"⚠ giữa ảnh {sec.index}: {n} vòng × {u:g} beat, dư {rem:g} beat ngay trước đoạn kết — "
+                         f"muốn đủ vòng thì cho ảnh {sec.index} ngắn đi {rem:g} beat hoặc dài thêm {u - rem:g} beat")
+        else:
+            lines.append(f"✓ giữa ảnh {sec.index}: {n} vòng × {u:g} beat, lặp đều")
 
     # 4. animation của ảnh cuối (mờ dần ở kết)
     if kept:

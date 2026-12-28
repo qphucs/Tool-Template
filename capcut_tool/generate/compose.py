@@ -1,17 +1,16 @@
 """Link động theo beat: dựng project mới từ công thức trên nhạc có độ dài bất kỳ.
 
-Mỗi ảnh (đoạn ô thay) của công thức chia làm ba phần, tính bằng beat của nhạc gốc:
+Mỗi ảnh (ô thay) của công thức chia làm ba phần, tính bằng beat của nhạc gốc:
 
-    ảnh 1: [giữa ............ | kết]        start_beat → transition
-    ảnh 2: [bùng | giữa ...... | kết]       transition → end_beat
-                 loop_start   loop_end
+    ảnh i: [ĐẦU | GIỮA: vòng | vòng | vòng … | KẾT]
+           a  head_end                 tail_start  b
 
-- ĐẦU/BÙNG và KẾT luôn giữ nguyên như công thức.
-- GIỮA phát nguyên một lần; nhạc dài hơn thì lặp lại "nhịp cuối" (đơn vị nhịp ngay
-  trước phần KẾT) cho tới khi vào KẾT. Nhạc ngắn hơn thì rút GIỮA trước, rồi tới ĐẦU.
-- Ảnh, lớp phủ chạy suốt, hiệu ứng dài: chỉ một đoạn, được giãn theo thời gian
-  (ĐẦU/KẾT giữ nguyên, GIỮA giãn hoặc co), không nhân bản lớp phủ.
-- Nhịp ngắn (nháy, rung theo beat): lặp trên cùng track trong phần GIỮA kéo dài.
+- ĐẦU và KẾT luôn giữ nguyên như công thức.
+- GIỮA là các vòng lặp đều nhau (lớp phủ, hiệu ứng nháy theo beat). Nhạc dài hơn thì GIỮA
+  chạy hết rồi lặp lại từ đầu GIỮA; nhạc ngắn hơn thì cắt bớt cuối GIỮA. Các vòng luôn xếp
+  liền nhau từ đầu GIỮA, phần dư (nếu có) chỉ nằm ở cuối GIỮA, sát trước KẾT.
+- Ảnh, lớp phủ chạy suốt, hiệu ứng dài: chỉ một đoạn, được giãn theo thời gian, không nhân bản.
+- Chỗ chuyển ảnh do người dùng chọn trên thanh beat (mặc định: đúng số beat như công thức).
 
 Mọi mốc được đổi beat -> giây theo beat thật của nhạc mới, nên hiệu ứng rơi đúng nhịp
 kể cả khi nhạc nhanh/chậm khác công thức hoặc tempo không đều.
@@ -36,34 +35,62 @@ DENSITIES = (1.0,)  # chỉ dùng đúng beat dò được (không gộp đôi /
 
 
 # ---------------------------------------------------------------- cấu trúc công thức
-STRUCTURE_VERSION = 2
-DEFAULT_TAIL = 8.0           # số beat KẾT của ảnh cuối giữ nguyên
+STRUCTURE_VERSION = 3
+SHORT_EVENT = 4.0            # lớp phủ/hiệu ứng ngắn hơn chừng này beat mới được coi là "nhịp" để dò vòng lặp
+CYCLE_UNITS = (1.0, 2.0, 3.0, 4.0, 6.0, 8.0)
+
+
+@dataclass
+class Part:
+    """Một ảnh của công thức, tính bằng beat của nhạc gốc.
+
+    [a, head_end): ĐẦU, giữ nguyên. [head_end, tail_start): GIỮA, gồm các vòng ``unit`` beat
+    lặp đều. [tail_start, b): KẾT, giữ nguyên."""
+    a: float
+    head_end: float
+    tail_start: float
+    b: float
+    unit: float = DEFAULT_PERIOD
+    auto: bool = True            # tool tự đoán (False: người dùng đã chỉnh tay)
+    cycle: bool = True           # GIỮA có nhịp lặp đều (False: ảnh không có nhịp, cắt/lặp cả GIỮA)
+
+    @property
+    def head(self) -> float:
+        return self.head_end - self.a
+
+    @property
+    def mid(self) -> float:
+        return self.tail_start - self.head_end
+
+    @property
+    def tail(self) -> float:
+        return self.b - self.tail_start
+
+    def to_dict(self) -> dict:
+        return {"a": round(self.a, 4), "head_end": round(self.head_end, 4), "tail_start": round(self.tail_start, 4),
+                "b": round(self.b, 4), "unit": round(self.unit, 4), "auto": self.auto, "cycle": self.cycle}
 
 
 @dataclass
 class Structure:
-    """Các mốc chia phần của công thức, tính bằng beat của nhạc gốc.
+    """Cách chia từng ảnh của công thức thành ĐẦU – GIỮA – KẾT."""
+    parts: list[Part]
 
-    transition: chuyển sang ảnh 2. loop_start: hết đoạn bùng (ĐẦU ảnh 2).
-    loop_end: bắt đầu KẾT của ảnh 2. intro_unit: số beat KẾT của ảnh 1, cũng là nhịp
-    lặp khi chuyển cảnh muộn. unit: nhịp lặp trong GIỮA ảnh 2."""
-    transition: float
-    loop_start: float
-    loop_end: float
-    intro_unit: float = DEFAULT_PERIOD
-    unit: float = DEFAULT_PERIOD
+    @property
+    def transitions(self) -> list[float]:
+        """Chỗ chuyển ảnh (beat nhạc gốc)."""
+        return [p.b for p in self.parts[:-1]]
 
     def to_dict(self) -> dict:
-        data = {k: round(float(v), 4) for k, v in asdict(self).items()}
-        data["v"] = STRUCTURE_VERSION
-        return data
+        return {"v": STRUCTURE_VERSION, "parts": [p.to_dict() for p in self.parts]}
 
     @classmethod
     def from_dict(cls, data: dict) -> "Structure":
         if data.get("v") != STRUCTURE_VERSION:
             raise ValueError("cấu trúc kiểu cũ")
-        return cls(**{k: float(data[k]) for k in ("transition", "loop_start", "loop_end", "intro_unit", "unit")
-                      if k in data})
+        return cls([Part(float(p["a"]), float(p["head_end"]), float(p["tail_start"]), float(p["b"]),
+                         float(p.get("unit", DEFAULT_PERIOD)), bool(p.get("auto", True)), bool(p.get("cycle", True)))
+                    for p in data["parts"]])
 
 
 def _slot_segments(formula: dict) -> list[dict]:
@@ -71,46 +98,187 @@ def _slot_segments(formula: dict) -> list[dict]:
     return sorted((s for s in formula["segments"] if s["id"] in slots), key=lambda s: s["start_beat"])
 
 
-def default_structure(formula: dict) -> Structure:
-    """Đoán cấu trúc: chuyển cảnh = chỗ đổi sang ô thay thứ hai; đoạn bùng kéo tới khi các
-    hiệu ứng dài bắt đầu ngay tại chuyển cảnh kết thúc; KẾT ảnh 2 giữ 8 beat cuối."""
+def photo_bounds(formula: dict) -> list[tuple[float, float]]:
+    """Khoảng beat của từng ảnh (ô thay): ảnh đầu từ đầu công thức, ảnh cuối tới hết công thức."""
     start, end = float(formula["start_beat"]), float(formula["end_beat"])
-    if "structure" in formula:
-        try:
-            return clamp_structure(Structure.from_dict(formula["structure"]), formula)
-        except (KeyError, TypeError, ValueError):
-            pass
+    cuts = sorted({float(s["start_beat"]) for s in _slot_segments(formula)} - {start})
+    cuts = [c for c in cuts if start + 0.25 <= c <= end - 0.25]
+    edges = [start, *cuts, end]
+    return list(zip(edges, edges[1:]))
 
-    slots = _slot_segments(formula)
-    if len(slots) >= 2:
-        transition = float(slots[1]["start_beat"])
-    else:
-        transition = start + round((end - start) / 3)
-    transition = min(max(transition, start + 1), end - 1)
 
-    period = DEFAULT_PERIOD
-    burst_end = transition
+def _events(formula: dict, a: float, b: float) -> list[tuple[float, tuple]]:
+    """Các lớp phủ/hiệu ứng ngắn bắt đầu trong [a, b): (beat bắt đầu, dấu nhận diện).
+    Hiệu ứng nhận theo tên (hay được đổi qua lại giữa các track), lớp phủ theo track."""
+    slots = set(formula.get("slots") or [])
+    out = []
     for s in formula["segments"]:
-        if s["track_type"] == "audio":
+        if s["id"] in slots or s.get("track_type") == "audio":
             continue
         length = s["end_beat"] - s["start_beat"]
-        if abs(s["start_beat"] - transition) <= 0.5 and 2 <= length < (end - transition) * 0.8:
-            burst_end = max(burst_end, s["end_beat"])
-    loop_start = transition + max(1, math.ceil((burst_end - transition - 0.25) / period)) * period
-    if loop_start >= end - period:
-        loop_start = transition
-    loop_end = max(end - DEFAULT_TAIL, loop_start)
-    return clamp_structure(Structure(transition, loop_start, loop_end, period, period), formula)
+        if length > SHORT_EVENT + EPS or not (a - EPS <= s["start_beat"] < b - EPS):
+            continue
+        sig = ("fx", s.get("name", "")) if s.get("track_type") == "effect" else ("layer", s["track"])
+        out.append((float(s["start_beat"]), sig))
+    return out
+
+
+def _similar(x: list[tuple[float, tuple]], y: list[tuple[float, tuple]], tol: float = 0.3) -> float:
+    """Độ giống hai vòng (0..1): tỉ lệ lớp phủ/hiệu ứng có cặp cùng loại, lệch không quá tol beat."""
+    if not x and not y:
+        return 1.0
+    used = [False] * len(y)
+    hits = 0
+    for off, sig in x:
+        best, k = tol + EPS, -1
+        for n, (off2, sig2) in enumerate(y):
+            if not used[n] and sig2 == sig and abs(off2 - off) <= best:
+                best, k = abs(off2 - off), n
+        if k >= 0:
+            used[k] = True
+            hits += 1
+    return 2 * hits / (len(x) + len(y))
+
+
+def _cycle_runs(events, a: float, b: float, u: float, threshold: float):
+    """Các chuỗi vòng liền nhau giống nhau: (độ phủ, có neo, bắt đầu, kết thúc). Có neo = vòng nào
+    cũng mở đầu bằng cùng một lớp phủ/hiệu ứng ngay đầu vòng (vd video phủ mỗi 4 beat)."""
+    base = math.ceil(a - EPS)            # vòng luôn bắt đầu đúng beat (số nguyên)
+    for ph in range(int(u)):
+        s0 = float(base + ph)
+        cycles = []
+        k = 0
+        while s0 + (k + 1) * u <= b + EPS:
+            lo, hi = s0 + k * u, s0 + (k + 1) * u
+            cycles.append([(s - lo, sig) for s, sig in events if lo - EPS <= s < hi - EPS])
+            k += 1
+        i = 0
+        while i < len(cycles):
+            j = i
+            while (cycles[i] and j + 1 < len(cycles) and _similar(cycles[j + 1], cycles[j]) >= threshold
+                   and _similar(cycles[j + 1], cycles[i]) >= threshold - 0.1):
+                j += 1
+            if cycles[i] and j > i:
+                # neo: thứ chỉ xuất hiện một lần mỗi vòng và luôn ở ngay đầu vòng
+                heads = [{sig for off, sig in c if off <= 0.3 and sum(1 for _, x in c if x == sig) == 1}
+                         for c in cycles[i:j + 1]]
+                anchored = bool(set.intersection(*heads))
+                yield (j - i + 1) * u, anchored, s0 + i * u, s0 + (j + 1) * u
+            i = j + 1
+
+
+def find_cycles(formula: dict, a: float, b: float) -> tuple[float, float, float] | None:
+    """Tìm đoạn dài nhất trong [a, b) mà lớp phủ/hiệu ứng lặp lại (gần) y hệt nhau theo từng vòng.
+    Ưu tiên vòng có neo (vd video phủ đầu mỗi vòng), giống hệt nhau; edit tay lệch chút thì nới
+    dần độ giống. Không cắt ngang hiệu ứng dài mở màn / khép lại ảnh.
+    Trả về (bắt đầu, kết thúc, độ dài một vòng) hoặc None nếu ảnh không có nhịp lặp."""
+    events = _events(formula, a, b)
+    if len(events) < 2:
+        return None
+    opening, closing = _long_edges(formula, a, b)
+    best = None
+    for weight, threshold in ((1.0, 1.0), (0.9, 0.95), (0.8, 0.9)):
+        for u in CYCLE_UNITS:
+            for cover, anchored, lo, hi in _cycle_runs(events, a, b, u, threshold):
+                lo, hi = _fit_edges(lo, hi, u, opening, closing)
+                if hi - lo < 2.0 - EPS or hi - lo < u - EPS:
+                    continue
+                cand = (anchored, (hi - lo) * weight, -u, lo, hi)
+                if best is None or cand[:3] > best[:3]:
+                    best = cand
+    if best is None:
+        return None
+    return best[3], best[4], -best[2]
+
+
+def _fit_edges(lo: float, hi: float, u: float, opening: float, closing: float) -> tuple[float, float]:
+    """Bỏ các vòng đầu/cuối còn dính hiệu ứng dài mở màn/khép ảnh (giữ ít nhất một vòng)."""
+    if opening > lo + EPS:
+        lo2 = lo + math.ceil((opening - lo) / u - EPS) * u
+        if lo2 <= hi - u + EPS:
+            lo = lo2
+    if closing < hi - EPS:
+        hi2 = hi - math.ceil((hi - closing) / u - EPS) * u
+        if hi2 >= lo + u - EPS:
+            hi = hi2
+    return lo, hi
+
+
+def _long_edges(formula: dict, a: float, b: float) -> tuple[float, float]:
+    """Hiệu ứng/lớp phủ dài mở màn ảnh (bắt đầu ngay đầu ảnh) và khép ảnh (kết thúc ngay cuối ảnh):
+    trả về (beat hết hiệu ứng mở màn muộn nhất, beat bắt đầu hiệu ứng khép sớm nhất)."""
+    slots = set(formula.get("slots") or [])
+    size = b - a
+    opening, closing = a, b
+    for s in formula["segments"]:
+        if s["id"] in slots or s.get("track_type") == "audio":
+            continue
+        x, y = float(s["start_beat"]), float(s["end_beat"])
+        if not (2.0 <= y - x < 0.8 * size):
+            continue
+        if abs(x - a) <= 0.5 and y < b - EPS:
+            opening = max(opening, y)
+        if abs(y - b) <= 0.5 and x > a + EPS:
+            closing = min(closing, x)
+    return opening, closing
+
+
+def detect_part(formula: dict, a: float, b: float) -> Part:
+    """Đoán ĐẦU – GIỮA – KẾT của một ảnh: GIỮA là đoạn lặp đều dài nhất, không cắt ngang
+    hiệu ứng dài mở màn / khép lại ảnh."""
+    found = find_cycles(formula, a, b)
+    if found:
+        lo, hi, u = found
+        return Part(a, lo, hi, b, u)
+    # ảnh không có nhịp lặp: giữ 4 beat đầu và 4 beat cuối, phần còn lại là GIỮA
+    size = b - a
+    keep = min(DEFAULT_PERIOD, size / 3)
+    head_end = max(a, min(float(round(a + keep)), b))
+    tail_start = max(head_end, min(float(round(b - keep)), b))
+    return Part(a, head_end, tail_start, b, DEFAULT_PERIOD, cycle=False)
+
+
+def detect_structure(formula: dict) -> Structure:
+    return Structure([detect_part(formula, a, b) for a, b in photo_bounds(formula)])
+
+
+def default_structure(formula: dict) -> Structure:
+    """Cấu trúc đã lưu trong công thức (nếu còn khớp các ảnh), không thì tự đoán."""
+    if "structure" in formula:
+        try:
+            st = Structure.from_dict(formula["structure"])
+            bounds = photo_bounds(formula)
+            if len(st.parts) == len(bounds) and all(abs(p.a - a) < 1e-3 and abs(p.b - b) < 1e-3
+                                                    for p, (a, b) in zip(st.parts, bounds)):
+                return clamp_structure(st, formula)
+        except (KeyError, TypeError, ValueError):
+            pass
+    return detect_structure(formula)
 
 
 def clamp_structure(st: Structure, formula: dict) -> Structure:
-    start, end = float(formula["start_beat"]), float(formula["end_beat"])
-    t = min(max(st.transition, start + 0.25), end - 0.25)
-    ls = min(max(st.loop_start, t), end)
-    le = min(max(st.loop_end, ls), end)
-    tail1 = min(max(st.intro_unit, 0.25), t - start)
-    unit = min(max(st.unit, 0.25), end - t)
-    return Structure(t, ls, le, tail1, unit)
+    parts = []
+    for p in st.parts:
+        h = min(max(p.head_end, p.a), p.b)
+        t = min(max(p.tail_start, h), p.b)
+        parts.append(Part(p.a, h, t, p.b, min(max(p.unit, 0.25), 64.0), p.auto, p.cycle))
+    return Structure(parts)
+
+
+def describe_structure(st: Structure) -> list[str]:
+    """Mỗi ảnh một dòng: đầu, giữa (bao nhiêu vòng), kết."""
+    lines = []
+    for i, p in enumerate(st.parts, 1):
+        n = p.mid / p.unit if p.unit > EPS else 0
+        if p.mid <= EPS:
+            rounds = "không có"
+        elif p.cycle:
+            rounds = f"{n:g} vòng × {p.unit:g} beat"
+        else:
+            rounds = "không có nhịp lặp"
+        lines.append(f"Ảnh {i}: đầu {p.head:g} beat · giữa {p.mid:g} beat ({rounds}) · kết {p.tail:g} beat"
+                     + ("" if p.auto else " (đã chỉnh tay)"))
+    return lines
 
 
 # ---------------------------------------------------------------- nhạc mới
@@ -150,13 +318,14 @@ class BeatPlan:
     density: float = 1.0
     offset_ms: float = 0.0          # dời toàn bộ beat sớm/muộn để khớp tai nghe
     start_index: int = 0            # beat của nhạc mới ứng với beat đầu công thức
-    transition_index: int = 13      # beat của nhạc mới đặt chuyển cảnh
+    transition_index: int = 13      # beat của nhạc mới chuyển sang ảnh 2 (= transitions[0])
     end_index: float | None = None  # None: tới hết nhạc
     remove_effects: list[str] = field(default_factory=list)
-    intro_unit: float | None = None  # ghi đè độ dài đoạn nhịp lặp trước chuyển cảnh
-    loop_period: float | None = None  # ghi đè nhịp lặp trong GIỮA ảnh 2 (beat), None = theo công thức
-    tail_beats: float | None = None   # ghi đè số beat KẾT ảnh 2 giữ nguyên
+    intro_unit: float | None = None  # (cũ, không còn dùng)
+    loop_period: float | None = None  # (cũ, không còn dùng)
+    tail_beats: float | None = None   # ghi đè số beat KẾT của ảnh cuối
     note: str = ""
+    transitions: list[int] = field(default_factory=list)  # beat chuyển sang ảnh 2, 3, … (nhạc mới)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -167,25 +336,49 @@ class BeatPlan:
         return cls(**known)
 
 
+def plan_transitions(plan: BeatPlan, st: Structure) -> list[int]:
+    """Beat chuyển ảnh trên nhạc mới. Thiếu thì suy ra từ chuyển cảnh đầu và độ dài từng ảnh trong công thức."""
+    n = len(st.parts) - 1
+    if n <= 0:
+        return []
+    if len(plan.transitions) == n and plan.transitions[0] == plan.transition_index:
+        return [int(x) for x in plan.transitions]
+    out = [int(plan.transition_index)]
+    for p in st.parts[1:-1]:
+        out.append(out[-1] + max(1, round(p.b - p.a)))
+    return out
+
+
+def with_transitions(plan: BeatPlan, transitions: list[int]) -> BeatPlan:
+    from dataclasses import replace as _replace
+    transitions = [int(x) for x in transitions]
+    return _replace(plan, transitions=transitions,
+                    transition_index=transitions[0] if transitions else plan.transition_index)
+
+
 def default_plan(formula: dict, grid: BeatGrid, same_music: bool,
                  density: float | None = None, structure: Structure | None = None) -> BeatPlan:
-    """Kế hoạch mặc định: chuyển cảnh sau đúng số beat như công thức."""
+    """Kế hoạch mặc định: mỗi ảnh dài đúng số beat như công thức."""
     st = structure or default_structure(formula)
     start = float(formula["start_beat"])
     if same_music:
         dens = 1.0 if density is None else density
         factor = dens
+        trans = [round(t * factor) for t in st.transitions]
         return BeatPlan(density=dens, start_index=round(round(start) * factor),
-                        transition_index=round(st.transition * factor),
-                        end_index=float(formula["end_beat"]) * factor if dens == 1.0 else None)
+                        transition_index=trans[0] if trans else round(float(formula["end_beat"]) * factor),
+                        end_index=float(formula["end_beat"]) * factor if dens == 1.0 else None,
+                        transitions=trans)
     dens = auto_density(grid, formula["music"]["tempo"]) if density is None else density
     g = apply_density(grid, dens)
     pick = start - round(start)               # vd -0.25: video bắt đầu trước beat một chút
     first = 0
     while g.to_time(first + pick) < -0.06 and first < len(g.times) - 1:
         first += 1
-    intro_beats = round(st.transition - round(start))
-    return BeatPlan(density=dens, start_index=first, transition_index=first + intro_beats)
+    trans = [first + round(t - round(start)) for t in st.transitions]
+    return BeatPlan(density=dens, start_index=first,
+                    transition_index=trans[0] if trans else first + round(float(formula["end_beat"]) - round(start)),
+                    transitions=trans)
 
 
 # ---------------------------------------------------------------- ghép các phần
@@ -232,6 +425,7 @@ class Layout:
     bounds: list[float]                 # ranh giới các phần, beat công thức
     units: list[tuple[float, float, float]]  # (src_a, src_b, nhịp lặp) từng ảnh
     end: float = 0.0                    # beat kết thúc video trên nhạc mới
+    sections: list = field(default_factory=list)  # từng ảnh trên nhạc mới (Section)
 
     def stretched(self) -> list[tuple[float, float]]:
         """Các vùng công thức bị giãn/co (GIỮA khác độ dài gốc)."""
@@ -264,68 +458,112 @@ class Layout:
         return DEFAULT_PERIOD
 
 
-def _section(src_a: float, src_b: float, out_a: float, out_b: float, head: float, tail: float,
-             unit: float, names: tuple[str, str, str, str]) -> tuple[list[Piece], list[tuple[float, float]]]:
-    """Một ảnh: ĐẦU giữ nguyên, GIỮA phát một lần rồi lặp nhịp cuối, KẾT giữ nguyên."""
+@dataclass
+class Section:
+    """Một ảnh trên nhạc mới (beat nhạc mới)."""
+    index: int                  # ảnh thứ mấy, đếm từ 1
+    part: Part
+    out_a: float
+    out_head: float
+    out_tail: float
+    out_b: float
+
+    @property
+    def mid_out(self) -> float:
+        return self.out_tail - self.out_head
+
+    def rounds(self) -> tuple[int, float]:
+        """(số vòng GIỮA đủ, phần dư beat) trên nhạc mới."""
+        u = self.part.unit
+        if u <= EPS or self.mid_out <= EPS or not self.part.cycle:
+            return 0, 0.0
+        n = math.floor(self.mid_out / u + EPS)
+        rem = self.mid_out - n * u
+        return n, (0.0 if rem < 0.05 or u - rem < 0.05 else rem)
+
+
+def part_names(i: int) -> tuple[str, str, str, str]:
+    return (f"đầu ảnh {i}", f"giữa ảnh {i}", f"giữa ảnh {i} (lặp)", f"kết ảnh {i}")
+
+
+def _section(p: Part, out_a: float, out_b: float, names: tuple[str, str, str, str],
+             tail_override: float | None = None) -> tuple[list[Piece], list[tuple[float, float]], tuple[float, float]]:
+    """Một ảnh: ĐẦU giữ nguyên; GIỮA chạy từ đầu, nhạc dài thì lặp lại cả đoạn GIỮA (từng vòng
+    đều nhau), nhạc ngắn thì cắt bớt cuối GIỮA; KẾT giữ nguyên. Phần dư luôn nằm cuối GIỮA."""
     n_head, n_mid, n_loop, n_tail = names
+    src_a, src_b = p.a, p.b
     size = src_b - src_a
     length = out_b - out_a
+    tail = p.tail if tail_override is None else tail_override
     tail = min(max(tail, 0.0), size)
-    head = min(max(head, 0.0), size - tail)
-    mid = size - head - tail
+    head = min(max(p.head, 0.0), size - tail)
+    mid_a, mid_b = src_a + head, src_b - tail
+    mid = mid_b - mid_a
     if length <= tail + EPS:                                  # chỉ đủ chỗ cho cuối phần KẾT
         return ([Piece(out_a, out_b, src_b - length, n_tail)],
-                [(src_a, out_a), (src_b - length, out_a), (src_b, out_b)])
+                [(src_a, out_a), (src_b - length, out_a), (src_b, out_b)], (out_a, out_a))
     tail_out = out_b - tail
     h = min(head, tail_out - out_a)
     pieces: list[Piece] = []
     if h > EPS:
         pieces.append(Piece(out_a, out_a + h, src_a, n_head))
-    room = tail_out - out_a - h
-    if room <= mid + EPS:                                     # nhạc ngắn: rút GIỮA
-        if room > EPS:
-            pieces.append(Piece(out_a + h, tail_out, src_a + head, n_mid))
-    else:                                                     # nhạc dài: lặp nhịp ngay trước KẾT
-        if mid > EPS:
-            pieces.append(Piece(out_a + h, out_a + h + mid, src_a + head, n_mid))
-        u = min(max(unit, 0.25), src_b - tail - src_a)
-        pieces += _cycle(out_a + h + mid, tail_out, src_b - tail - u, src_b - tail, n_loop, align_end=True)
+    pos = out_a + h
+    if mid > EPS:
+        first = True
+        while tail_out - pos > EPS:
+            step = min(mid, tail_out - pos)
+            pieces.append(Piece(pos, pos + step, mid_a, n_mid if first else n_loop))
+            pos += step
+            first = False
+    elif tail_out - pos > EPS:                                # ảnh không có GIỮA: lặp nhịp ngay trước KẾT
+        u = min(max(p.unit, 0.25), mid_b - src_a) if mid_b - src_a > EPS else 0.0
+        if u > EPS:
+            pieces += _cycle(pos, tail_out, mid_b - u, mid_b, n_loop, align_end=True)
     if tail > EPS:
-        pieces.append(Piece(tail_out, out_b, src_b - tail, n_tail))
-    points = [(src_a, out_a), (src_a + h, out_a + h), (src_b - tail, tail_out), (src_b, out_b)]
-    return pieces, points
+        pieces.append(Piece(tail_out, out_b, mid_b, n_tail))
+    points = [(src_a, out_a), (src_a + h, out_a + h), (mid_b, tail_out), (src_b, out_b)]
+    return pieces, points, (out_a + h, tail_out)
 
 
 def plan_layout(formula: dict, st: Structure, plan: BeatPlan, end_beat_out: float) -> Layout:
-    s0, end = float(formula["start_beat"]), float(formula["end_beat"])
+    s0 = float(formula["start_beat"])
     pick = s0 - round(s0)
     m0 = plan.start_index + pick
-    mt = float(plan.transition_index)
     me = float(end_beat_out)
-    if mt <= m0 + 0.25:
-        raise ValueError("Beat chuyển cảnh phải nằm sau beat bắt đầu")
-    if me <= mt + 0.25:
-        raise ValueError("Nhạc kết thúc trước hoặc ngay tại beat chuyển cảnh, hãy chọn chuyển cảnh sớm hơn")
+    parts = st.parts
+    trans = plan_transitions(plan, st)
+    # giữ đúng phần lẻ của beat như công thức (vd ảnh 2 bắt đầu ở beat 13.5)
+    outs = [m0] + [t + (p.a - round(p.a)) for t, p in zip(trans, parts[1:])] + [me]
+    for i in range(1, len(outs) - 1):
+        if outs[i] <= outs[i - 1] + 0.25:
+            raise ValueError(f"Chuyển sang ảnh {i + 1} phải nằm sau " +
+                             ("beat bắt đầu" if i == 1 else f"chuyển cảnh sang ảnh {i}"))
+    if me <= outs[-2] + 0.25:
+        raise ValueError("Nhạc kết thúc trước hoặc ngay tại chuyển cảnh cuối, hãy chọn chuyển cảnh sớm hơn")
 
-    tail1 = min(max(plan.intro_unit or st.intro_unit, 0.25), st.transition - s0)
-    p1, pts1 = _section(s0, st.transition, m0, mt, 0.0, tail1, tail1,
-                        ("ảnh 1", "ảnh 1", "lặp nhịp ảnh 1", "kết ảnh 1"))
-
-    head2 = st.loop_start - st.transition
-    tail2 = end - st.loop_end if plan.tail_beats is None else plan.tail_beats
-    tail2 = min(max(tail2, 0.0), end - st.transition - head2)
-    unit2 = plan.loop_period or st.unit
-    # KẾT đặt cuối nhạc nhưng giữ đúng pha beat của công thức (lố cuối nhạc < 1 beat thì bị cắt)
-    # KẾT giữ trọn và đúng pha beat của công thức: video có thể dừng sớm hơn cuối nhạc < 1 beat
-    out_end = me
-    shift = ((me - mt) - (end - st.transition)) % 1.0
-    if EPS < shift < 1 - EPS and me - shift > mt + 0.25:
-        out_end = me - shift
-    p2, pts2 = _section(st.transition, end, mt, out_end, head2, tail2, unit2,
-                        ("bùng ảnh 2", "giữa ảnh 2", "lặp nhịp ảnh 2", "kết ảnh 2"))
-    bounds = sorted({s0, st.transition - tail1, st.transition, st.loop_start, end - tail2, end})
-    units = [(s0, st.transition, tail1), (st.transition, end, unit2)]
-    return Layout(p1 + p2, pts1 + pts2[1:], bounds, units, out_end)
+    pieces: list[Piece] = []
+    points: list[tuple[float, float]] = []
+    sections: list[Section] = []
+    bounds: set[float] = set()
+    units = []
+    for i, p in enumerate(parts):
+        out_a, out_b = outs[i], outs[i + 1]
+        last = i == len(parts) - 1
+        tail_override = plan.tail_beats if last and plan.tail_beats is not None else None
+        if last:
+            # KẾT giữ trọn và đúng pha beat của công thức: video có thể dừng sớm hơn cuối nhạc < 1 beat
+            shift = ((out_b - out_a) - (p.b - p.a)) % 1.0
+            if EPS < shift < 1 - EPS and out_b - shift > out_a + 0.25:
+                out_b -= shift
+        ps, pts, (oh, ot) = _section(p, out_a, out_b, part_names(i + 1), tail_override)
+        pieces += ps
+        points += pts if not points else pts[1:]
+        sections.append(Section(i + 1, p, out_a, oh, ot, out_b))
+        tail = p.tail if tail_override is None else min(max(tail_override, 0.0), p.b - p.a)
+        bounds |= {p.a, p.head_end, p.b - tail, p.b}
+        units.append((p.a, p.b, p.unit))
+    return Layout(pieces, points, sorted(bounds), units, outs[-1] if len(parts) == 0 else sections[-1].out_b,
+                  sections)
 
 
 def plan_pieces(formula: dict, st: Structure, plan: BeatPlan, end_beat_out: float) -> list[Piece]:

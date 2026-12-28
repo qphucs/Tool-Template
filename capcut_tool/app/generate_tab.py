@@ -16,7 +16,7 @@ from ..formula.learn import list_formulas
 from ..caption.writer import Caption, write_caption
 from ..generate.build import OUTPUTS_DIR, generate_with_caption
 from ..generate.writer import time_name
-from ..generate.compose import BeatPlan, default_plan, music_grid
+from ..generate.compose import BeatPlan, default_plan, default_structure, music_grid, plan_transitions
 from ..generate.cover import canvas_size, render_cover, write_cover
 from ..generate.cover_design import DEFAULT_HASHTAGS, load_template
 from ..generate.describe import parse_description
@@ -298,8 +298,10 @@ class GenerateTab(QWidget):
             return
         end = "hết nhạc" if plan.end_index is None else f"beat {plan.end_index - plan.start_index + 1:g}"
         removed = f", bỏ {', '.join(plan.remove_effects)}" if plan.remove_effects else ""
-        self.beat_label.setText(f"{name}: bắt đầu beat {plan.start_index + 1}, chuyển cảnh ở beat "
-                                f"{plan.transition_index - plan.start_index + 1}, kết thúc {end}{removed}.")
+        trans = plan_transitions(plan, default_structure(f))
+        moves = ", ".join(f"sang ảnh {i + 2} ở beat {t - plan.start_index + 1}" for i, t in enumerate(trans))
+        self.beat_label.setText(f"{name}: bắt đầu beat {plan.start_index + 1}"
+                                + (f", chuyển {moves}" if moves else "") + f", kết thúc {end}{removed}.")
 
     def _open_beat_editor(self) -> None:
         f = self._formula()

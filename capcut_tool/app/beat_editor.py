@@ -9,7 +9,7 @@ import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QGroupBox,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QGroupBox,
     QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton,
     QScrollArea, QSlider, QSpinBox, QVBoxLayout, QWidget,
 )
@@ -18,23 +18,24 @@ from ..ai.client import AIConfig
 from ..audio.beats import SR, BeatGrid, load_audio
 from ..formula.learn import save as save_formula
 from ..generate.compose import (
-    BeatPlan, Structure, apply_density, clamp_structure, default_plan, default_structure,
-    music_grid, plan_layout,
+    BeatPlan, Structure, apply_density, default_plan, default_structure, describe_structure,
+    music_grid, plan_layout, plan_transitions, with_transitions,
 )
 from ..generate.describe import effect_names, parse_description
 from .common import error, run_in_background
+from .structure_editor import StructureBar, StructureTable
 
 try:  # nghe thử nhạc; thiếu QtMultimedia thì vẫn dùng được bảng beat
     from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 except Exception:  # pragma: no cover
     QMediaPlayer = None
 
-PART_STYLES = (  # (từ khóa trong tên phần, màu vùng, màu chữ)
-    ("lặp", QColor(70, 190, 110, 80), "#46be6e"),
-    ("kết", QColor(170, 100, 220, 90), "#aa64dc"),
-    ("bùng", QColor(240, 150, 50, 90), "#f09632"),
-    ("giữa", QColor(90, 160, 200, 70), "#5aa0c8"),
-    ("", QColor(70, 130, 220, 70), "#4682dc"),
+PART_STYLES = (  # (từ khóa trong tên phần, màu vùng, màu chữ): đầu xanh lá, giữa đỏ, kết xanh dương
+    ("(lặp)", QColor(240, 120, 120, 70), "#f07878"),
+    ("kết", QColor(70, 120, 230, 90), "#4678e6"),
+    ("đầu", QColor(70, 190, 110, 90), "#46be6e"),
+    ("giữa", QColor(220, 70, 70, 80), "#dc4646"),
+    ("", QColor(120, 120, 120, 70), "#a0a0a0"),
 )
 
 
@@ -43,12 +44,9 @@ def part_style(part: str) -> tuple[QColor, str]:
 
 
 def summarize_structure(formula: dict, st: Structure) -> str:
-    s0, end = float(formula["start_beat"]), float(formula["end_beat"])
-    return (f"Công thức: ảnh 1 {st.transition - s0:g} beat (kết {st.intro_unit:g} beat) → chuyển cảnh ở beat "
-            f"{round(st.transition - round(s0)) + 1:g} → ảnh 2: bùng {st.loop_start - st.transition:g} beat, "
-            f"giữa {st.loop_end - st.loop_start:g} beat, kết {end - st.loop_end:g} beat "
-            f"({formula['music']['tempo']:.0f} BPM). Nhạc dài hơn thì lặp nhịp ngay trước phần kết; "
-            f"ảnh, lớp phủ và hiệu ứng dài được kéo dài, không nhân bản")
+    return (f"Công thức ({formula['music']['tempo']:.0f} BPM): " + " | ".join(describe_structure(st))
+            + ". Đầu và kết giữ nguyên; đoạn giữa lặp đều theo vòng: nhạc dài thì lặp thêm, nhạc ngắn thì bớt "
+              "(phần dư nằm cuối đoạn giữa). Ảnh, lớp phủ và hiệu ứng dài được kéo dài, không nhân bản")
 
 
 class BeatView(QWidget):
@@ -65,6 +63,7 @@ class BeatView(QWidget):
         self.offset_s = 0.0
         self.plan: BeatPlan | None = None
         self.pieces = []
+        self.transitions: list[int] = []
         self.playhead: float | None = None
         self.px_per_s = 60.0
         self.setFixedHeight(200)
@@ -140,8 +139,8 @@ class BeatView(QWidget):
                     p.drawText(QPointF(xx + 2, h - 6), str(label))
             # mốc bắt đầu / chuyển cảnh / kết thúc
             if plan:
-                marks = [(plan.start_index + 0.0, "Bắt đầu", QColor(90, 200, 255)),
-                         (float(plan.transition_index), "Chuyển cảnh", QColor(255, 80, 80))]
+                marks = [(plan.start_index + 0.0, "Bắt đầu", QColor(90, 200, 255))]
+                marks += [(float(t), f"→ ảnh {k + 2}", QColor(255, 210, 80)) for k, t in enumerate(self.transitions)]
                 if plan.end_index is not None:
                     marks.append((float(plan.end_index), "Kết thúc", QColor(200, 140, 255)))
                 for beat, text, color in marks:
@@ -165,8 +164,9 @@ class BeatView(QWidget):
             self.beat_clicked.emit(i)
         elif event.button() == Qt.RightButton:
             menu = QMenu(self)
-            actions = {
-                menu.addAction(f"Chuyển cảnh ở beat này"): "transition",
+            actions = {menu.addAction(f"Chuyển sang ảnh {k + 2} ở beat này"): f"transition:{k}"
+                       for k in range(len(self.transitions))}
+            actions |= {
                 menu.addAction("Video bắt đầu từ beat này"): "start",
                 menu.addAction("Kết thúc video ở beat này"): "end",
                 menu.addAction("Nghe thử từ beat này"): "play",
@@ -214,9 +214,16 @@ class BeatEditorDialog(QDialog):
         self.start = QSpinBox()
         self.start.setRange(1, 9999)
         self.start.setToolTip("Video bắt đầu ở beat thứ mấy của bài nhạc")
+        self.n_trans = len(self.structure.parts) - 1
+        self.which = QComboBox()
+        for k in range(self.n_trans):
+            self.which.addItem(f"Chuyển sang ảnh {k + 2} ở beat:")
+        self.which.setVisible(self.n_trans > 1)
         self.transition = QSpinBox()
         self.transition.setRange(2, 9999)
-        self.transition.setToolTip("Đếm từ đầu video: beat 1 là beat mở đầu video")
+        self.transition.setToolTip("Đếm từ đầu video: beat 1 là beat mở đầu video. Bấm chuột trái lên thanh beat "
+                                   "để đặt chuyển cảnh đang chọn")
+        self.transition.setEnabled(self.n_trans > 0)
         self.to_end = QCheckBox("Tới hết nhạc")
         self.end = QDoubleSpinBox()
         self.end.setRange(2, 9999)
@@ -225,14 +232,9 @@ class BeatEditorDialog(QDialog):
         self.end.setToolTip("Beat kết thúc, đếm từ đầu video")
 
         # nâng cao: cấu trúc công thức
-        self.st_transition = self._beat_spin()
-        self.st_loop_start = self._beat_spin()
-        self.st_loop_end = self._beat_spin()
-        self.st_unit = self._beat_spin(0.25, 64)
-        self.loop_period = QDoubleSpinBox()
-        self.loop_period.setRange(0, 256)
-        self.loop_period.setSingleStep(1)
-        self.loop_period.setSpecialValueText("theo công thức")
+        self.st_bar = StructureBar()
+        self.st_table = StructureTable()
+        self.st_table.setMaximumHeight(120)
         self.effects = QListWidget()
         self.effects.setMaximumHeight(110)
         for name in effect_names(formula):
@@ -244,7 +246,7 @@ class BeatEditorDialog(QDialog):
         self.description = QPlainTextEdit(description)
         self.description.setPlaceholderText(
             "Miêu tả cách edit, ví dụ: chuyển cảnh ở beat 8, bỏ 2 giây đầu nhạc, dài 20 giây, bỏ hiệu ứng pixelate, "
-            "lặp trước chuyển cảnh 2 beat, beat sớm 30ms")
+            "beat sớm 30ms")
         self.description.setMaximumHeight(64)
         self.describe_btn = QPushButton("Phân tích miêu tả")
         self.describe_note = QLabel(wordWrap=True)
@@ -263,7 +265,10 @@ class BeatEditorDialog(QDialog):
         controls.addRow("Lệch beat:", row)
         row = QHBoxLayout()
         row.addWidget(self.start)
-        row.addWidget(QLabel("   Chuyển cảnh ở beat:"))
+        self.trans_label = QLabel("   Chuyển cảnh ở beat:")
+        self.trans_label.setVisible(self.n_trans <= 1)
+        row.addWidget(self.trans_label)
+        row.addWidget(self.which)
         row.addWidget(self.transition)
         row.addWidget(self.suggest_btn)
         row.addWidget(QLabel("   Kết thúc ở beat:"))
@@ -272,18 +277,15 @@ class BeatEditorDialog(QDialog):
         row.addStretch()
         controls.addRow("Bắt đầu ở beat:", row)
 
-        adv = QGroupBox("Nâng cao: cấu trúc khung mẫu (beat của nhạc gốc) và hiệu ứng")
+        adv = QGroupBox("Nâng cao: Đầu – Giữa – Kết từng ảnh (beat của nhạc gốc) và hiệu ứng")
         adv.setCheckable(True)
         adv.setChecked(False)
         adv_body = QWidget()
         al = QHBoxLayout(adv_body)
-        form = QFormLayout()
-        form.addRow("Chuyển cảnh ở beat:", self.st_transition)
-        form.addRow("Hết đoạn bùng ảnh 2 ở beat:", self.st_loop_start)
-        form.addRow("Kết ảnh 2 bắt đầu ở beat:", self.st_loop_end)
-        form.addRow("Kết ảnh 1 / nhịp lặp ảnh 1 (beat):", self.st_unit)
-        form.addRow("Nhịp lặp giữa ảnh 2 (beat):", self.loop_period)
-        al.addLayout(form)
+        form = QVBoxLayout()
+        form.addWidget(self.st_bar)
+        form.addWidget(self.st_table)
+        al.addLayout(form, 3)
         ev = QVBoxLayout()
         ev.addWidget(QLabel("Hiệu ứng giữ lại (bỏ tick để bỏ):"))
         ev.addWidget(self.effects)
@@ -332,13 +334,13 @@ class BeatEditorDialog(QDialog):
             w.valueChanged.connect(self._controls_changed)
         self.end.valueChanged.connect(self._controls_changed)
         self.to_end.toggled.connect(self._controls_changed)
-        for w in (self.st_transition, self.st_loop_start, self.st_loop_end, self.st_unit, self.loop_period):
-            w.valueChanged.connect(self._controls_changed)
+        self.st_table.changed.connect(self._controls_changed)
+        self.which.currentIndexChanged.connect(self._which_changed)
         self.effects.itemChanged.connect(lambda _i: self._controls_changed())
         self.describe_btn.clicked.connect(self._describe)
         self.suggest_btn.clicked.connect(self._suggest)
         self.play_btn.clicked.connect(self._toggle_play)
-        self.play_tr_btn.clicked.connect(lambda: self._play_from(self.view.beat_time(self.plan.transition_index) - 1.0))
+        self.play_tr_btn.clicked.connect(self._play_transition)
 
         self.player = None
         if QMediaPlayer is not None:
@@ -403,11 +405,19 @@ class BeatEditorDialog(QDialog):
 
     def _fill_structure(self) -> None:
         self._updating = True
-        st = self.structure
-        self.st_transition.setValue(st.transition)
-        self.st_loop_start.setValue(st.loop_start)
-        self.st_loop_end.setValue(st.loop_end)
-        self.st_unit.setValue(st.intro_unit)
+        self.st_table.set_structure(self.structure)
+        self.st_bar.set_structure(self.structure)
+        self._updating = False
+
+    def _transitions(self) -> list[int]:
+        return plan_transitions(self.plan, self.structure) if self.plan else []
+
+    def _which_changed(self, _i: int) -> None:
+        if self.plan is None or self.n_trans == 0:
+            return
+        self._updating = True
+        k = max(self.which.currentIndex(), 0)
+        self.transition.setValue(self._transitions()[k] - self.plan.start_index + 1)
         self._updating = False
 
     def _load_plan(self, plan: BeatPlan) -> None:
@@ -418,14 +428,14 @@ class BeatEditorDialog(QDialog):
         self.start.setRange(1, n)
         self.start.setValue(plan.start_index + 1)
         self.transition.setRange(2, max(2, n + 8))
-        self.transition.setValue(plan.transition_index - plan.start_index + 1)
+        if self.n_trans:
+            self.plan = plan = with_transitions(plan, plan_transitions(plan, self.structure))
+            k = max(self.which.currentIndex(), 0)
+            self.transition.setValue(plan.transitions[k] - plan.start_index + 1)
         self.to_end.setChecked(plan.end_index is None)
         self.end.setEnabled(plan.end_index is not None)
         end_label = (plan.end_index if plan.end_index is not None else g.to_beat(self.duration)) - plan.start_index + 1
         self.end.setValue(float(end_label))
-        self.loop_period.setValue(plan.loop_period or 0)
-        if plan.intro_unit:
-            self.st_unit.setValue(plan.intro_unit)
         removed = {r.lower() for r in plan.remove_effects}
         self.effects.blockSignals(True)
         for i in range(self.effects.count()):
@@ -441,16 +451,21 @@ class BeatEditorDialog(QDialog):
         start = self.start.value() - 1
         removed = [self.effects.item(i).text() for i in range(self.effects.count())
                    if self.effects.item(i).checkState() != Qt.Checked]
-        return replace(
+        trans = list(self._transitions())
+        if trans:
+            d = start - self.plan.start_index      # đổi beat bắt đầu: dời mọi chuyển cảnh theo
+            trans = [t + d for t in trans]
+            trans[max(self.which.currentIndex(), 0)] = start + self.transition.value() - 1
+        plan = replace(
             self.plan,
             offset_ms=float(self.offset.value()),
             start_index=start,
-            transition_index=start + self.transition.value() - 1,
             end_index=None if self.to_end.isChecked() else start + self.end.value() - 1,
             remove_effects=removed,
-            intro_unit=None,  # nằm trong cấu trúc công thức (ô "Lặp trước chuyển cảnh")
-            loop_period=self.loop_period.value() or None,
+            intro_unit=None,
+            loop_period=None,
         )
+        return with_transitions(plan, trans) if trans else plan
 
     def _controls_changed(self, *_args) -> None:
         if self._updating or self.raw_grid is None:
@@ -461,27 +476,30 @@ class BeatEditorDialog(QDialog):
         self._refresh()
 
     def _sync_structure(self) -> None:
-        self.structure = clamp_structure(Structure(self.st_transition.value(), self.st_loop_start.value(),
-                                                   self.st_loop_end.value(), self.st_unit.value(),
-                                                   self.structure.unit), self.formula)
+        self.structure = self.st_table.structure()
+        self.st_bar.set_structure(self.structure)
         self.info.setText(summarize_structure(self.formula, self.structure))
 
-    def _set_transition_index(self, i: int) -> None:
-        if i <= self.plan.start_index:
+    def _set_transition_index(self, i: int, k: int | None = None) -> None:
+        if i <= self.plan.start_index or self.n_trans == 0:
             return
+        if k is not None and k != self.which.currentIndex():
+            self.which.setCurrentIndex(k)
         self.transition.setValue(i - self.plan.start_index + 1)
 
     def _menu_action(self, i: int, action: str) -> None:
         p = self.plan
-        if action == "transition":
-            self._set_transition_index(i)
+        if action.startswith("transition"):
+            self._set_transition_index(i, int(action.split(":")[1]) if ":" in action else None)
         elif action == "start":
             d = i - p.start_index
-            self.plan = replace(p, start_index=i, transition_index=p.transition_index + d,
-                                end_index=None if p.end_index is None else p.end_index + d)
+            trans = [t + d for t in self._transitions()]
+            self.plan = replace(p, start_index=i, end_index=None if p.end_index is None else p.end_index + d)
+            if trans:
+                self.plan = with_transitions(self.plan, trans)
             self._load_plan(self.plan)
         elif action == "end":
-            if i > p.transition_index:
+            if i > (self._transitions() or [p.start_index])[-1]:
                 self.to_end.setChecked(False)
                 self.end.setValue(i - p.start_index + 1)
         elif action == "play":
@@ -492,6 +510,7 @@ class BeatEditorDialog(QDialog):
         self.view.grid = g
         self.view.offset_s = self.plan.offset_ms / 1000
         self.view.plan = self.plan
+        self.view.transitions = self._transitions()
         end_beat = self.plan.end_index if self.plan.end_index is not None else g.to_beat(self.duration - self.view.offset_s)
         try:
             layout = plan_layout(self.formula, self.structure, self.plan, end_beat)
@@ -504,7 +523,17 @@ class BeatEditorDialog(QDialog):
             end_s = min(g.to_time(layout.end) + self.view.offset_s, self.duration)
             text = " · ".join(f"<span style='color:{part_style(k)[1]}'>■</span> {k} {v:.4g} beat" for k, v in parts.items())
             removed = f" · bỏ: {', '.join(self.plan.remove_effects)}" if self.plan.remove_effects else ""
-            self.preview.setText(f"<b>Video {end_s - start_s:.1f}s</b> (giây {start_s:.1f} → {end_s:.1f} của nhạc): {text}{removed}")
+            rounds = []
+            for sec in layout.sections:
+                n, rem = sec.rounds()
+                if not sec.part.cycle or sec.mid_out <= 1e-6:
+                    continue
+                u = sec.part.unit
+                rounds.append(f"giữa ảnh {sec.index}: {n} vòng × {u:g} beat" + (
+                    f" <span style='color:#ffb050'>⚠ dư {rem:g} beat trước kết — cho ảnh {sec.index} ngắn đi "
+                    f"{rem:g} hoặc dài thêm {u - rem:g} beat để đủ vòng</span>" if rem else " ✓ đủ vòng"))
+            self.preview.setText(f"<b>Video {end_s - start_s:.1f}s</b> (giây {start_s:.1f} → {end_s:.1f} của nhạc): {text}{removed}"
+                                 + ("<br>" + " · ".join(rounds) if rounds else ""))
             self.ok_btn.setEnabled(True)
         except ValueError as e:
             self.view.pieces = []
@@ -539,7 +568,9 @@ class BeatEditorDialog(QDialog):
 
     def _suggest(self) -> None:
         g = self._grid()
-        t = self.plan.transition_index
+        if not self.n_trans:
+            return
+        t = self._transitions()[max(self.which.currentIndex(), 0)]
         lo, hi = max(self.plan.start_index + 1, t - 2), min(len(g.strengths) - 1, t + 2)
         if hi < lo:
             return
@@ -562,6 +593,11 @@ class BeatEditorDialog(QDialog):
             self.timer.start()
             self.play_btn.setText("⏸ Dừng")
 
+    def _play_transition(self) -> None:
+        trans = self._transitions()
+        if trans:
+            self._play_from(self.view.beat_time(trans[max(self.which.currentIndex(), 0)]) - 1.0)
+
     def _play_from(self, t: float) -> None:
         if self.player is None:
             return
@@ -583,7 +619,7 @@ class BeatEditorDialog(QDialog):
     def _accept(self) -> None:
         self.plan = self._read_controls()
         self.plan.note = self.plan.note or ""
-        if self.structure != self.saved_structure:
+        if self.structure.to_dict() != self.saved_structure.to_dict():
             self.formula["structure"] = self.structure.to_dict()
             save_formula(self.formula)
         if self.player is not None:
