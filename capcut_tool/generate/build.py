@@ -17,6 +17,7 @@ from .compose import BeatPlan, Structure, compose, default_plan, music_grid, wri
 from .materials import fill_slots, fill_slots_ordered, list_materials, replace_music
 from .retime import NewTimeline, match_tempo, retime
 from .writer import write_draft
+from ..formula.archive import restore_media, source_folder
 
 OUTPUTS_DIR = Path(__file__).resolve().parents[2] / "data" / "outputs"
 
@@ -52,8 +53,9 @@ def build_content(formula: dict, music_path: str | Path | None, materials: Mater
 
     music_path None: giữ nhạc của khung mẫu, nhịp và độ dài giữ nguyên như bạn đã edit.
     """
-    source = Path(formula["source"]["folder"])
+    source = source_folder(formula)
     content = json.loads((source / "draft_content.json").read_text(encoding="utf-8"))
+    restore_media(content, formula)  # file ngoài đã bị xoá thì lấy bản đã cất
 
     same_music = music_path is None
     music = probe(formula_music(formula) if same_music else music_path)
@@ -125,13 +127,31 @@ def make_caption(formula: dict, result: BuildResult, style_hint: str = "") -> Ca
     return write_caption(template_info(formula, result, style_hint))
 
 
+def _ensure_archived(formula: dict) -> None:
+    """Công thức học từ trước khi có tính năng cất bản sao: cất luôn lúc tạo mẫu."""
+    if formula.get("source", {}).get("backup"):
+        return
+    from ..formula.learn import formula_path, load, save
+    path = formula_path(formula["name"])
+    try:
+        saved = load(path) if path.is_file() else None  # lưu bản trên đĩa, không lẫn chỉnh sửa tạm
+        if saved is not None and saved["source"].get("draft_id") == formula["source"].get("draft_id"):
+            save(saved)
+            for key in ("backup", "backup_at"):
+                if key in saved["source"]:
+                    formula["source"][key] = saved["source"][key]
+    except OSError:
+        pass
+
+
 def generate(formula: dict, music_path: str | Path | None, materials: Materials,
              name: str, seed: int | None = None, style_hint: str = "",
              beat_plan: BeatPlan | None = None, dynamic: bool = False,
              structure: Structure | None = None) -> tuple[Path, BuildResult, Caption]:
     """Tạo project trong CapCut và lưu hồ sơ đăng (tiêu đề, hashtag…) vào data/outputs."""
     result = build_content(formula, music_path, materials, seed, beat_plan, dynamic, structure)
-    folder = write_draft(Path(formula["source"]["folder"]), name, result.content)
+    folder = write_draft(source_folder(formula), name, result.content)
+    _ensure_archived(formula)
     info = template_info(formula, result, style_hint)
     caption = write_caption(info)
     save_record(formula, folder, result, info, caption)
@@ -150,7 +170,8 @@ def generate_with_caption(formula: dict, music_path: str | Path | None, material
     gọi lại AI cho từng project.
     """
     result = build_content(formula, music_path, materials, seed, beat_plan, dynamic, structure)
-    folder = write_draft(Path(formula["source"]["folder"]), name, result.content)
+    folder = write_draft(source_folder(formula), name, result.content)
+    _ensure_archived(formula)
     info = template_info(formula, result, style_hint)
     caption = caption_factory(info)
     save_record(formula, folder, result, info, caption)

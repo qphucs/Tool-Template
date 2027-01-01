@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 from ..ai.client import AIConfig, status
 from ..capcut.drafts import DraftInfo, list_drafts
 from ..formula.autolearn import BatchLearnResult, learn_batch, select_drafts
+from ..formula.archive import status as archive_status
 from ..formula.learn import learn, list_formulas, media_segments, save, set_slots
 from ..generate.compose import default_structure, describe_structure, detect_structure
 from .ai_dialog import AIConfigDialog
@@ -319,7 +320,8 @@ class LearnTab(QWidget):
         self.formula_list.blockSignals(True)
         self.formula_list.clear()
         for f in self.formulas:
-            item = QListWidgetItem(f"{f['name']}   ·   {f['music']['tempo']:.0f} BPM   ·   {len(f['slots'])} ô thay")
+            item = QListWidgetItem(f"{f['name']}   ·   {f['music']['tempo']:.0f} BPM   ·   {len(f['slots'])} ô thay"
+                                   f"   ·   {archive_status(f)}")
             self.formula_list.addItem(item)
         self.formula_list.blockSignals(False)
         if self.formulas:

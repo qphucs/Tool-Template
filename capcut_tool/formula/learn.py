@@ -13,6 +13,7 @@ from pathlib import Path
 from ..audio.beats import BeatGrid, detect_beats
 from ..capcut.drafts import US, DraftInfo
 from ..capcut.timeline import Segment, Timeline, load_timeline
+from .archive import archive_source, localize
 
 FORMULA_VERSION = 1
 FORMULAS_DIR = Path(__file__).resolve().parents[2] / "data" / "formulas"
@@ -122,6 +123,12 @@ def formula_path(name: str) -> Path:
 
 
 def save(formula: dict) -> Path:
+    """Ghi công thức; lần đầu (vừa học xong) thì cất luôn bản sao project gốc vào data/templates."""
+    if not formula.get("source", {}).get("backup"):
+        try:
+            archive_source(formula)
+        except OSError:
+            pass  # không cất được (đĩa đầy, file bị khoá…) thì vẫn lưu công thức; lần lưu sau thử lại
     path = formula_path(formula["name"])
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(formula, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -129,7 +136,7 @@ def save(formula: dict) -> Path:
 
 
 def load(path: str | Path) -> dict:
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    return localize(json.loads(Path(path).read_text(encoding="utf-8")))
 
 
 def list_formulas() -> list[dict]:
